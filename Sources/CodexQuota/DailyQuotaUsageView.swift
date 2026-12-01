@@ -5,7 +5,7 @@ final class DailyQuotaUsageView: NSView {
   /// 今日用量入口始终和历史图表同屏，缺少有效样本时显示暂无数据。
   private let todayLabel = NSTextField(labelWithString: "今日暂无数据")
 
-  /// 显示含今天在内的最近七个自然日累计用量，和今日用量在标题右侧对齐。
+  /// 在图表下方右侧显示含今天在内的最近七个自然日累计用量。
   private let recentTotalLabel = NSTextField(labelWithString: "近 7 天暂无数据")
 
   /// 说明柱状图和累计用量按一轮七天额度统计。
@@ -28,23 +28,24 @@ final class DailyQuotaUsageView: NSView {
     todayLabel.font = .monospacedDigitSystemFont(ofSize: 14, weight: .semibold)
     todayLabel.textColor = QuotaPopoverColors.secondaryText
     todayLabel.alignment = .right
-    recentTotalLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+    let captionFont = NSFont.systemFont(ofSize: 11)
+    detailLabel.font = captionFont
+    detailLabel.textColor = QuotaPopoverColors.secondaryText
+    recentTotalLabel.font = captionFont
     recentTotalLabel.textColor = QuotaPopoverColors.secondaryText
     recentTotalLabel.alignment = .right
-    detailLabel.font = .systemFont(ofSize: 11)
-    detailLabel.textColor = QuotaPopoverColors.secondaryText
 
-    let summary = NSStackView(views: [todayLabel, recentTotalLabel])
-    summary.orientation = .vertical
-    summary.alignment = .trailing
-    summary.spacing = 3
-
-    let heading = NSStackView(views: [title, NSView(), summary])
+    let heading = NSStackView(views: [title, NSView(), todayLabel])
     heading.orientation = .horizontal
-    heading.alignment = .top
+    heading.alignment = .centerY
     heading.spacing = 8
 
-    let stack = NSStackView(views: [heading, chart, detailLabel])
+    let footer = NSStackView(views: [detailLabel, NSView(), recentTotalLabel])
+    footer.orientation = .horizontal
+    footer.alignment = .firstBaseline
+    footer.spacing = 8
+
+    let stack = NSStackView(views: [heading, chart, footer])
     stack.orientation = .vertical
     stack.alignment = .leading
     stack.spacing = 5
@@ -59,6 +60,7 @@ final class DailyQuotaUsageView: NSView {
       heading.widthAnchor.constraint(equalTo: stack.widthAnchor),
       chart.widthAnchor.constraint(equalTo: stack.widthAnchor),
       chart.heightAnchor.constraint(equalToConstant: 113),
+      footer.widthAnchor.constraint(equalTo: stack.widthAnchor),
     ])
   }
 
