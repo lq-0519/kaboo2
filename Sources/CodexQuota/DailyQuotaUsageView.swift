@@ -5,7 +5,10 @@ final class DailyQuotaUsageView: NSView {
   /// 今日用量入口始终和历史图表同屏，缺少有效样本时显示暂无数据。
   private let todayLabel = NSTextField(labelWithString: "今日暂无数据")
 
-  /// 说明柱状图统计的是七天额度，并解释不完整的记录。
+  /// 显示含今天在内的最近七个自然日累计用量，和今日用量在标题右侧对齐。
+  private let recentTotalLabel = NSTextField(labelWithString: "近 7 天暂无数据")
+
+  /// 说明柱状图和累计用量按一轮七天额度统计。
   private let detailLabel = NSTextField(labelWithString: "按一轮 7 天额度统计")
 
   /// 共享百分比刻度的原生柱状图，每日一列。
@@ -25,12 +28,20 @@ final class DailyQuotaUsageView: NSView {
     todayLabel.font = .monospacedDigitSystemFont(ofSize: 14, weight: .semibold)
     todayLabel.textColor = QuotaPopoverColors.secondaryText
     todayLabel.alignment = .right
+    recentTotalLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+    recentTotalLabel.textColor = QuotaPopoverColors.secondaryText
+    recentTotalLabel.alignment = .right
     detailLabel.font = .systemFont(ofSize: 11)
     detailLabel.textColor = QuotaPopoverColors.secondaryText
 
-    let heading = NSStackView(views: [title, NSView(), todayLabel])
+    let summary = NSStackView(views: [todayLabel, recentTotalLabel])
+    summary.orientation = .vertical
+    summary.alignment = .trailing
+    summary.spacing = 3
+
+    let heading = NSStackView(views: [title, NSView(), summary])
     heading.orientation = .horizontal
-    heading.alignment = .centerY
+    heading.alignment = .top
     heading.spacing = 8
 
     let stack = NSStackView(views: [heading, chart, detailLabel])
@@ -69,9 +80,14 @@ final class DailyQuotaUsageView: NSView {
       todayLabel.textColor = QuotaPopoverColors.secondaryText
     }
 
-    if !days.contains(where: { $0.usedPercent != nil }) {
+    let recordedUsage = days.compactMap(\.usedPercent)
+    if recordedUsage.isEmpty {
+      recentTotalLabel.stringValue = "近 7 天暂无数据"
       detailLabel.stringValue = "按一轮 7 天额度统计，等待积累用量记录"
     } else {
+      // 直接累加图表的原始用量，跨周期超过 100% 时仍显示实际合计。
+      let total = recordedUsage.reduce(0, +)
+      recentTotalLabel.stringValue = "近 7 天累计约 \(Self.percent(total))"
       detailLabel.stringValue = "按一轮 7 天额度统计"
     }
     chart.update(days: days)
