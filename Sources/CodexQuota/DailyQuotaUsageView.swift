@@ -105,6 +105,9 @@ final class DailyQuotaUsageView: NSView {
 
 /// 绘制同一纵轴上的七个日用量柱，每列使用原生提示和辅助功能标签提供完整数值。
 private final class DailyQuotaUsageChartView: NSView {
+  /// 公历的星期编号从周日为 1 开始，按编号查表生成两个字的横轴标签。
+  private static let weekdayLabels = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"]
+
   /// 给较大的百分比刻度预留空间，绘图和原生提示热区使用同一列宽。
   private let axisWidth: CGFloat = 44
 
@@ -117,7 +120,7 @@ private final class DailyQuotaUsageChartView: NSView {
   /// 纵轴上限为最高日用量加 5 个百分点，最多显示到 100%。暂无记录时以 0% 为基准。
   private var axisMaximum: Double = 5
 
-  /// 按本机时区生成简短日期标签和悬停信息，更新时读取当前时区。
+  /// 以本机当前时区换算横轴星期和悬停提示的具体日期。
   private var calendar: Calendar {
     var calendar = Calendar(identifier: .gregorian)
     calendar.timeZone = .autoupdatingCurrent
@@ -201,14 +204,15 @@ private final class DailyQuotaUsageChartView: NSView {
     }
 
     let width = plot.width / CGFloat(columns.count)
+    let calendar = self.calendar
     for (index, day) in days.enumerated() {
       let isToday = index == days.count - 1
       let x = plot.minX + width * (CGFloat(index) + 0.5)
-      let date = calendar.dateComponents([.month, .day], from: day.date)
-      let dateText = isToday ? "今天" : "\(date.month ?? 0)/\(date.day ?? 0)"
+      let weekday = calendar.component(.weekday, from: day.date)
+      let weekdayText = Self.weekdayLabels[weekday - 1]
       let font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: isToday ? .semibold : .medium)
-      let dateColor = isToday ? QuotaPopoverColors.accentText : QuotaPopoverColors.secondaryText
-      drawText(dateText, font: font, color: dateColor, alignedAt: NSPoint(x: x, y: 7))
+      let weekdayColor = isToday ? QuotaPopoverColors.accentText : QuotaPopoverColors.secondaryText
+      drawText(weekdayText, font: font, color: weekdayColor, alignedAt: NSPoint(x: x, y: 7))
 
       guard let value = day.usedPercent else { continue }
       // 同日多次重置可能使总用量超过 100%，柱高封顶，柱上文字仍显示实际值。
