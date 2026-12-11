@@ -180,7 +180,7 @@ private final class DailyQuotaUsageChartView: NSView {
   }
 
   /// 绘制共用百分比刻度、每天的柱和值。刻度和日期保持清晰，今日使用强调色。
-  /// 历史柱统一着色，缺失列留空，已知的零在基线上标记。
+  /// 历史柱统一着色，缺失列留空，零用量仅在基线上方显示数值。
   override func draw(_ dirtyRect: NSRect) {
     super.draw(dirtyRect)
     let plot = NSRect(x: axisWidth, y: 17, width: bounds.width - axisWidth, height: bounds.height - 36)
@@ -215,18 +215,22 @@ private final class DailyQuotaUsageChartView: NSView {
       drawText(weekdayText, font: font, color: weekdayColor, alignedAt: NSPoint(x: x, y: 7))
 
       guard let value = day.usedPercent else { continue }
-      // 同日多次重置可能使总用量超过 100%，柱高封顶，柱上文字仍显示实际值。
-      let height = max(2, plot.height * CGFloat(min(value, axisMaximum) / axisMaximum))
-      let barWidth = min(22, width * 0.59)
-      let bar = NSRect(x: x - barWidth / 2, y: plot.minY, width: barWidth, height: height)
-      let barColor = isToday ? QuotaPopoverColors.todayBar : QuotaPopoverColors.historyBar
-      barColor.setFill()
-      let corner = min(3, height / 2)
-      NSBezierPath(roundedRect: bar, xRadius: corner, yRadius: corner).fill()
+      var barTop = plot.minY
+      if value > 0 {
+        // 正用量至少画 2 点以便看清；超过纵轴上限时柱高封顶，文字仍显示实际值。
+        let height = max(2, plot.height * CGFloat(min(value, axisMaximum) / axisMaximum))
+        let barWidth = min(22, width * 0.59)
+        let bar = NSRect(x: x - barWidth / 2, y: plot.minY, width: barWidth, height: height)
+        let barColor = isToday ? QuotaPopoverColors.todayBar : QuotaPopoverColors.historyBar
+        barColor.setFill()
+        let corner = min(3, height / 2)
+        NSBezierPath(roundedRect: bar, xRadius: corner, yRadius: corner).fill()
+        barTop = bar.maxY
+      }
       let valueColor = isToday ? QuotaPopoverColors.accentText : QuotaPopoverColors.primaryText
       drawText(
         DailyQuotaUsageView.percent(value), font: font, color: valueColor,
-        alignedAt: NSPoint(x: x, y: bar.maxY + 9)
+        alignedAt: NSPoint(x: x, y: barTop + 9)
       )
     }
   }
