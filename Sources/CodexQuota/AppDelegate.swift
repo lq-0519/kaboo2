@@ -1,7 +1,7 @@
 import AppKit
 
-/// Owns the status item, transient popover, and application-wide data store.
-final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
+/// 管理菜单栏按钮、非激活式额度面板和共享数据源。
+final class AppDelegate: NSObject, NSApplicationDelegate {
   /// Variable-width status item containing available quota values and their selected reset times.
   private var statusItem: NSStatusItem!
 
@@ -20,27 +20,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
   /// Refreshes local time formatting after time-zone, day or system-clock changes; removed on exit.
   private var timeChangeObservers: [NSObjectProtocol] = []
 
-  /// Transient popover dismissed automatically when the user clicks elsewhere.
-  private let popover = NSPopover()
-
   /// Long-lived coordinator for network, App Server, timers, and retained snapshots.
   private let store = CodexQuotaStore()
 
-  /// Retained popover controller that renders live updates only while visible and synchronizes
-  /// the store's latest data immediately before the next presentation.
-  private lazy var popoverController: PopoverViewController = {
+  /// 复用不抢键盘焦点的面板，只有用户明确点击设置时才激活设置窗口。
+  private lazy var panel: QuotaPanel = {
     let controller = PopoverViewController(store: store)
     controller.onOpenSettings = { [weak self] in
       self?.openSettings()
     }
-    return controller
+    return QuotaPanel(controller: controller)
   }()
 
   /// Retained settings window that applies preferences immediately through the shared store.
   private lazy var settingsWindowController = SettingsWindowController(store: store)
 
-  /// Mouse-only global monitor installed solely while the transient popover is visible.
-  private var popoverDismissalMonitor: Any?
+  /// 面板打开期间观察本应用和其他应用的外部点击，收起后一起移除。
+  private var dismissalMonitors: [Any] = []
+
+  /// 切换桌面或前台应用后自动收起面板，单独保存令牌以免误删唤醒监听。
+  private var workspaceObservers: [NSObjectProtocol] = []
 
   /// Observes wake events so reset detection refreshes immediately after sleep.
   private var wakeObserver: NSObjectProtocol?
@@ -74,12 +73,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
       }
     }
 
-    popover.behavior = .transient
-    popover.animates = false
-    popover.delegate = self
-    popover.contentViewController = popoverController
-    popover.contentSize = popoverController.preferredContentSize
-
     store.onChange = { [weak self] in
       self?.render()
     }
@@ -98,7 +91,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
   /// Removes timers and observations before the accessory process exits.
   func applicationWillTerminate(_ notification: Notification) {
     store.shutdown()
-    stopPopoverDismissalMonitor()
+    dismissPanel()
     menuBarCountdownTimer?.invalidate()
     menuBarCountdownTimer = nil
     statusAppearanceObservation?.invalidate()
@@ -108,11 +101,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
     timeChangeObservers.removeAll()
     if let wakeObserver { NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver) }
-  }
-
-  /// Tears down outside-click monitoring after any transient or programmatic close.
-  func popoverDidClose(_ notification: Notification) {
-    stopPopoverDismissalMonitor()
   }
 
   /// 显示器布局或可用区域变化时，按菜单栏按钮的新位置重新适配已打开的弹窗。
@@ -126,14 +114,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     renderVisiblePopover()
   }
 
-  /// 仅更新已打开的弹窗，把重置卡等异步变化后的内容尺寸同步到原生弹窗。
+  /// 仅在面板可见时更新内容和位置，避免后台刷新触发隐藏视图的布局计算。
   private func renderVisiblePopover() {
-    guard popover.isShown, let button = statusItem.button else { return }
-    popoverController.render(maximumHeight: maximumPopoverHeight(below: button))
-    let preferredSize = popoverController.preferredContentSize
-    if popover.contentSize != preferredSize {
-      popover.contentSize = preferredSize
-    }
+    guard panel.isVisible, let button = statusItem.button else { return }
+    panel.showOrUpdate(below: button)
   }
 
   /// Renders available quota columns for one instant and skips image work when nothing visible changed.
@@ -246,59 +230,85 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
   }
 
-  /// Closes the transient popover before presenting the retained settings window.
+  /// 先收起额度面板，再由设置窗口接管键盘焦点。
   private func openSettings() {
-    popover.performClose(nil)
+    dismissPanel()
     settingsWindowController.present()
   }
 
-  /// 打开或关闭菜单栏弹窗。打开时先按按钮所在显示器下方的空间测量内容。
+  /// 再次点击菜单栏按钮时收起面板，首次打开时仅置前并保持按钮高亮。
   @objc private func togglePopover() {
-    guard let button = statusItem.button else {
+    guard let button = statusItem.button else { return }
+    if panel.isVisible {
+      dismissPanel()
       return
     }
-    if popover.isShown {
-      popover.performClose(nil)
-    } else {
-      popoverController.prepareForPresentation(maximumHeight: maximumPopoverHeight(below: button))
-      popover.contentSize = popoverController.preferredContentSize
-      let downwardEdge: NSRectEdge = button.isFlipped ? .maxY : .minY
-      popover.show(relativeTo: button.bounds, of: button, preferredEdge: downwardEdge)
-      startPopoverDismissalMonitor()
-    }
-  }
-
-  /// 从菜单栏按钮底边到当前显示器可用区域底边取垂直空间，并为弹窗箭头和边框留出余量。
-  private func maximumPopoverHeight(below button: NSView) -> CGFloat {
-    let window = button.window
-    guard let screen = window?.screen ?? NSScreen.main else { return 600 }
-    let visibleFrame = screen.visibleFrame
-    let anchor = window?.convertToScreen(button.convert(button.bounds, to: nil))
-    let top = min(anchor?.minY ?? visibleFrame.maxY, visibleFrame.maxY)
-    let chromeAllowance: CGFloat = 24
-    return max(1, floor(top - visibleFrame.minY - chromeAllowance))
-  }
-
-  /// Installs a mouse-only global monitor so clicks in other applications dismiss the popover.
-  private func startPopoverDismissalMonitor() {
-    guard popoverDismissalMonitor == nil else {
-      return
-    }
-    popoverDismissalMonitor = NSEvent.addGlobalMonitorForEvents(
-      matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]
-    ) { [weak self] _ in
-      DispatchQueue.main.async {
-        self?.popover.performClose(nil)
+    panel.showOrUpdate(below: button)
+    guard panel.isVisible else { return }
+    button.highlight(true)
+    observePanelDismissal()
+    if let window = button.window {
+      for name in [NSWindow.didMoveNotification, NSWindow.didResizeNotification] {
+        NotificationCenter.default.addObserver(
+          self, selector: #selector(statusItemDidMove(_:)), name: name, object: window
+        )
       }
     }
   }
 
-  /// Removes the global mouse monitor without retaining it beyond popover visibility.
-  private func stopPopoverDismissalMonitor() {
-    guard let popoverDismissalMonitor else {
-      return
+  /// notification 来自菜单栏按钮窗口，图标增减或宽度变化时让箭头继续对准按钮。
+  @objc private func statusItemDidMove(_ notification: Notification) {
+    renderVisiblePopover()
+  }
+
+  /// 全局只观察其他应用的鼠标按下事件。本应用内保留面板和菜单栏按钮的正常点击，
+  /// 在设置窗口等其他位置点击时收起面板，不拦截前台应用的按键或鼠标移动。
+  private func observePanelDismissal() {
+    let clicks: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+    if let monitor = NSEvent.addGlobalMonitorForEvents(matching: clicks, handler: {
+      [weak self] _ in self?.dismissPanel()
+    }) {
+      dismissalMonitors.append(monitor)
     }
-    NSEvent.removeMonitor(popoverDismissalMonitor)
-    self.popoverDismissalMonitor = nil
+    if let monitor = NSEvent.addLocalMonitorForEvents(matching: clicks.union(.keyDown), handler: {
+      [weak self] event in
+      guard let self else { return event }
+      if event.type == .keyDown {
+        guard event.keyCode == 53 else { return event }
+        self.dismissPanel()
+        return nil
+      }
+      if event.window !== self.panel, event.window !== self.statusItem.button?.window {
+        self.dismissPanel()
+      }
+      return event
+    }) {
+      dismissalMonitors.append(monitor)
+    }
+    for name in [
+      NSWorkspace.activeSpaceDidChangeNotification, NSWorkspace.didActivateApplicationNotification,
+    ] {
+      let observer = NSWorkspace.shared.notificationCenter.addObserver(
+        forName: name, object: nil, queue: .main
+      ) { [weak self] _ in self?.dismissPanel() }
+      workspaceObservers.append(observer)
+    }
+  }
+
+  /// 统一移除本次展示的事件监听、清除菜单栏高亮并结束面板刷新。
+  private func dismissPanel() {
+    for monitor in dismissalMonitors {
+      NSEvent.removeMonitor(monitor)
+    }
+    dismissalMonitors.removeAll()
+    for observer in workspaceObservers {
+      NSWorkspace.shared.notificationCenter.removeObserver(observer)
+    }
+    workspaceObservers.removeAll()
+    for name in [NSWindow.didMoveNotification, NSWindow.didResizeNotification] {
+      NotificationCenter.default.removeObserver(self, name: name, object: nil)
+    }
+    statusItem.button?.highlight(false)
+    panel.dismiss()
   }
 }

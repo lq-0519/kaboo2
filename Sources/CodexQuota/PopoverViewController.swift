@@ -68,11 +68,6 @@ final class PopoverViewController: NSViewController {
   /// Timer that updates relative labels only while the popover is open.
   private var countdownTimer: Timer?
 
-  /// Tracks presentation from will-appear through will-disappear so background store updates
-  /// never rebuild hidden card rows, update hidden controls, or measure the hidden layout.
-  /// The shared store retains fresh data; prepareForPresentation reads it before each opening.
-  private var isPopoverVisible = false
-
   /// Callback supplied by the app delegate to open the retained settings window.
   var onOpenSettings: (() -> Void)?
 
@@ -226,28 +221,18 @@ final class PopoverViewController: NSViewController {
     ])
   }
 
-  /// Enables live store rendering when AppKit begins presenting the prepared popover.
-  /// Its initial content and size have already been synchronized before NSPopover.show.
-  override func viewWillAppear() {
-    super.viewWillAppear()
-    isPopoverVisible = true
-  }
-
-  /// Starts the local countdown only after AppKit makes the popover visible.
-  override func viewDidAppear() {
-    super.viewDidAppear()
+  /// 面板每次移到前台后检查重置卡是否过期，并启动本次展示的倒计时。
+  /// 面板反复显示时内容视图始终挂在窗口上，因此由面板显式通知显示和隐藏。
+  func panelDidShow() {
     store.refreshCreditsIfStale()
     startCountdownTimer()
   }
 
-  /// Stops live rendering, countdown wakeups, and the activity animation as closing begins.
-  /// Network refreshes continue in the shared store and are displayed on the next opening.
-  override func viewWillDisappear() {
-    isPopoverVisible = false
+  /// 收起时停止界面计时和加载动画，后台数据刷新仍由共享数据源继续管理。
+  func panelWillHide() {
     countdownTimer?.invalidate()
     countdownTimer = nil
     progressIndicator.stopAnimation(nil)
-    super.viewWillDisappear()
   }
 
   /// 打开前加载最新快照，按显示器可用高度预先确定弹窗尺寸，并将内容滚回顶部。
@@ -259,11 +244,9 @@ final class PopoverViewController: NSViewController {
     scrollView.reflectScrolledClipView(scrollView.contentView)
   }
 
-  /// 仅在面板显示期间同步最新数据和可用高度，后台刷新时无需测量隐藏界面。
+  /// 仅在面板显示期间同步最新数据，maximumHeight 表示按钮下方可分配给内容的高度。
   func render(maximumHeight: CGFloat) {
-    guard isPopoverVisible, isViewLoaded else {
-      return
-    }
+    guard isViewLoaded, view.window?.isVisible == true else { return }
     renderSnapshot(maximumHeight: maximumHeight)
   }
 
@@ -301,7 +284,8 @@ final class PopoverViewController: NSViewController {
 
   /// Creates a symbol-only command button with an explicit accessibility description.
   private func makeIconButton(symbol: String, tooltip: String, action: Selector) -> NSButton {
-    let button = NSButton()
+    let button = PanelActionButton()
+    button.refusesFirstResponder = true
     button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: tooltip)
     button.imagePosition = .imageOnly
     button.contentTintColor = QuotaPopoverColors.accentText
@@ -412,6 +396,12 @@ final class PopoverViewController: NSViewController {
   @objc private func quitClicked() {
     NSApplication.shared.terminate(nil)
   }
+}
+
+/// 允许面板处于后台时直接操作刷新、设置和退出按钮。
+private final class PanelActionButton: NSButton {
+  /// 直接处理首次鼠标事件 event，无需先点击一次激活窗口。
+  override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
 /// 在原生弹窗的毛玻璃上叠加色调，露出背景模糊并维持内容的辨识度。
