@@ -8,7 +8,12 @@ final class SettingsWindowController: NSWindowController {
     let window = NSWindow(contentViewController: viewController)
     window.title = "Codex Quota 设置"
     window.styleMask = [.titled, .closable, .miniaturizable]
-    window.setContentSize(NSSize(width: 460, height: 730))
+    window.toolbarStyle = .preference
+    let toolbar = NSToolbar(identifier: "CodexQuotaSettings")
+    toolbar.displayMode = .iconAndLabel
+    toolbar.delegate = viewController
+    window.toolbar = toolbar
+    toolbar.selectedItemIdentifier = toolbar.items.first?.itemIdentifier
     window.isReleasedWhenClosed = false
     window.collectionBehavior = [.moveToActiveSpace]
     super.init(window: window)
@@ -29,8 +34,9 @@ final class SettingsWindowController: NSWindowController {
   }
 }
 
-/// Renders immediate-save application, display, and refresh preferences.
-final class SettingsViewController: NSViewController, NSTextFieldDelegate {
+/// 管理设置窗口的原生标签页，沿用同一份设置数据和控件事件。
+final class SettingsViewController: NSViewController, NSTextFieldDelegate, NSToolbarDelegate,
+  NSTabViewDelegate {
   /// Shared store that persists and applies application-level preferences.
   private let store: CodexQuotaStore
 
@@ -167,14 +173,8 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate {
     "每张卡默认在到期前 30 分钟自动使用。修改时间后自动保存，用完后从列表移除。"
   )
 
-  /// Scrolls tall settings on smaller screens while keeping every native control reachable.
-  private let settingsScrollView = NSScrollView()
-
-  /// Auto-sized document containing all settings sections and their asynchronous status rows.
-  private let settingsContentView = SettingsContentView()
-
-  /// Complete content stack used to measure the preferred height without expanding beyond the screen.
-  private var settingsStack: NSStackView?
+  /// 工具栏与标签页共用同一组标题和图标。每页持有原来的控件和独立的滚动位置。
+  private let tabs = NSTabView()
 
   /// Explicit automatic-greeting opt-in, independent of system notification permission.
   private let greetingSwitch = NSSwitch()
@@ -233,7 +233,7 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate {
   private let creditsIntervalStepper = NSStepper()
 
   /// Transient error line used when a system setting cannot be applied.
-  private let errorLabel = NSTextField(labelWithString: "")
+  private let errorLabel = NSTextField(wrappingLabelWithString: "")
 
   /// Creates a settings controller bound to the long-lived application store.
   init(store: CodexQuotaStore) {
@@ -246,9 +246,9 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate {
     fatalError("init(coder:) is not supported")
   }
 
-  /// Builds native settings sections with immediate persistence and scrolling on smaller screens.
+  /// 一次性创建各页控件并绑定原有操作，切换页面时不重复加载设置或重建编辑器。
   override func loadView() {
-    view = NSView(frame: NSRect(x: 0, y: 0, width: 460, height: 730))
+    view = NSView(frame: NSRect(x: 0, y: 0, width: 552, height: 440))
 
     launchSwitch.target = self
     launchSwitch.action = #selector(launchSwitchChanged)
@@ -488,42 +488,22 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate {
     ])
     creditCardsHeader.orientation = .horizontal
     creditCardsHeader.alignment = .centerY
-    let creditAutoUseSection = NSStackView(views: [
-      creditAutoUseGrid, creditAutoUseHintLabel, creditCardsHeader, creditCardsStack,
-      creditCardsHintLabel, trailingControls([creditAutoUseLogButton]), creditAutoUseStatusLabel,
-    ])
-    creditAutoUseSection.orientation = .vertical
-    creditAutoUseSection.alignment = .leading
-    creditAutoUseSection.spacing = 9
-    creditAutoUseSection.setContentHuggingPriority(.required, for: .vertical)
-    let greetingSection = NSStackView(views: [
-      greetingGrid,
-      greetingHintLabel,
-      trailingControls([greetingLogButton, testGreetingButton]),
-      greetingStatusLabel,
-      reviewGreetingRow,
-    ])
-    greetingSection.orientation = .vertical
-    greetingSection.alignment = .leading
-    greetingSection.spacing = 9
-    greetingSection.setContentHuggingPriority(.required, for: .vertical)
 
     let appearanceGrid = settingsGrid(
       rows: [
         [settingLabel("5 小时额度样式"), trailingControls([fiveHourStylePopup])],
         [settingLabel("7 天额度样式"), trailingControls([sevenDayStylePopup])],
-        [settingLabel("百分比字号"), trailingControls([fontSizePopup])],
-        [settingLabel("菜单栏时间"), trailingControls([menuBarTimePopup])],
-        [
-          settingLabel("菜单栏额度颜色"),
-          trailingControls([menuBarColorSwitch]),
-        ],
       ]
     )
+    let styleGrid = settingsGrid(rows: [
+      [settingLabel("百分比字号"), trailingControls([fontSizePopup])],
+      [settingLabel("菜单栏时间"), trailingControls([menuBarTimePopup])],
+      [settingLabel("菜单栏额度颜色"), trailingControls([menuBarColorSwitch])],
+    ])
     let refreshGrid = settingsGrid(
       rows: [
         [
-          settingLabel("额度刷新"),
+          settingLabel("个人额度刷新"),
           numericControls(
             field: quotaIntervalField,
             stepper: quotaIntervalStepper,
@@ -560,7 +540,9 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate {
     let planGrid = settingsGrid(rows: [
       [settingLabel("显示顺序"), trailingControls([planOrder])],
       [settingLabel("额度刷新"), trailingControls([planSeconds, settingLabel("秒")])],
-      [settingLabel("上下文窗口（tokens）"), trailingControls([planWindow, apply, reset])],
+    ])
+    let windowGrid = settingsGrid(rows: [
+      [settingLabel("窗口大小（tokens）"), trailingControls([planWindow, apply, reset])],
     ])
     let planHint = NSTextField(wrappingLabelWithString:
       "在 Ark Connector 切换到公司或还原到个人，或手动修改生效的公司上下文窗口后，小工具会等任务结束再重启 Codex。不会修改已有聊天的模型或提供方。")
@@ -570,110 +552,69 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate {
     }
     windowError.textColor = .systemRed
     windowError.isHidden = true
-    let planSection = NSStackView(views: [planGrid, windowError, planHint, planStatus])
-    planSection.orientation = .vertical
-    planSection.alignment = .leading
-    planSection.spacing = 8
     let transportGrid = settingsGrid(rows: [
       [settingLabel("连接方式"), trailingControls([transportPopup])],
     ])
-    let transportSection = NSStackView(views: [
-      transportGrid, transportHintLabel, transportStatusLabel,
-      trailingControls([transportReloadButton]),
-    ])
-    transportSection.orientation = .vertical
-    transportSection.alignment = .leading
-    transportSection.spacing = 8
 
-    let stack = NSStackView(
-      views: [
-        sectionTitle("通用"),
-        generalGrid,
-        divider(),
-        sectionTitle("Agent Plan"),
-        planSection,
-        divider(),
-        sectionTitle("Codex 连接"),
-        transportSection,
-        divider(),
-        sectionTitle("重置卡到期提醒"),
-        creditReminderGrid,
-        divider(),
-        sectionTitle("自动使用重置卡"),
-        creditAutoUseSection,
-        divider(),
-        sectionTitle("自动问候"),
-        greetingSection,
-        divider(),
-        sectionTitle("显示"),
-        appearanceGrid,
-        divider(),
-        sectionTitle("数据刷新"),
-        refreshGrid,
-        errorLabel,
-      ]
-    )
+    tabs.tabPosition = .none
+    tabs.tabViewBorderType = .none
+    tabs.drawsBackground = false
+    addPage("通用", symbol: "gearshape", sections: [
+      section("启动与通知", rows: [generalGrid]),
+      section("数据刷新", rows: [refreshGrid]),
+      section("Codex 连接", action: transportReloadButton, rows: [
+        transportGrid, transportHintLabel, transportStatusLabel,
+      ]),
+    ])
+    addPage("菜单栏", symbol: "menubar.rectangle", sections: [
+      section("个人额度样式", rows: [appearanceGrid]),
+      section("文字、时间与颜色", rows: [styleGrid]),
+    ])
+    addPage("Agent Plan", symbol: "building.2", sections: [
+      section("菜单栏与刷新", rows: [planGrid]),
+      section("上下文窗口", rows: [windowGrid, windowError, planHint]),
+      section("当前状态", rows: [planStatus]),
+    ])
+    addPage("重置卡", symbol: "creditcard", sections: [
+      section("到期提醒", rows: [creditReminderGrid]),
+      section("自动使用", rows: [creditAutoUseGrid, creditAutoUseHintLabel]),
+      section("每张卡的使用时间", rows: [creditCardsHeader, creditCardsStack, creditCardsHintLabel]),
+      section("执行记录", action: creditAutoUseLogButton, rows: [creditAutoUseStatusLabel]),
+    ])
+    addPage("自动问候", symbol: "message", sections: [
+      section("自动问候", rows: [greetingGrid, greetingHintLabel, trailingControls([testGreetingButton])]),
+      section("执行记录", action: greetingLogButton, rows: [greetingStatusLabel, reviewGreetingRow]),
+    ])
+    tabs.delegate = self
+    // 通用错误提示固定在当前页上方，长列表滚动时仍可见。
+    let stack = NSStackView(views: [errorLabel, tabs])
     stack.orientation = .vertical
-    stack.alignment = .leading
-    stack.spacing = 14
-    stack.setContentHuggingPriority(.required, for: .vertical)
+    stack.alignment = .centerX
+    stack.edgeInsets = NSEdgeInsets(top: 8, left: 0, bottom: 0, right: 0)
+    stack.spacing = 0
+    stack.distribution = .fill
+    stack.detachesHiddenViews = true
     stack.translatesAutoresizingMaskIntoConstraints = false
-    settingsStack = stack
-    settingsScrollView.translatesAutoresizingMaskIntoConstraints = false
-    settingsScrollView.hasVerticalScroller = true
-    settingsScrollView.autohidesScrollers = true
-    settingsScrollView.drawsBackground = false
-    settingsContentView.translatesAutoresizingMaskIntoConstraints = false
-    settingsScrollView.documentView = settingsContentView
-    settingsContentView.addSubview(stack)
-    view.addSubview(settingsScrollView)
+    view.addSubview(stack)
 
     NSLayoutConstraint.activate([
-      settingsScrollView.topAnchor.constraint(equalTo: view.topAnchor),
-      settingsScrollView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-      settingsScrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-      settingsScrollView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-      settingsContentView.widthAnchor.constraint(equalTo: settingsScrollView.contentView.widthAnchor),
-      stack.topAnchor.constraint(equalTo: settingsContentView.topAnchor, constant: 22),
-      stack.leadingAnchor.constraint(equalTo: settingsContentView.leadingAnchor, constant: 24),
-      stack.trailingAnchor.constraint(equalTo: settingsContentView.trailingAnchor, constant: -24),
-      stack.bottomAnchor.constraint(equalTo: settingsContentView.bottomAnchor, constant: -22),
-      generalGrid.widthAnchor.constraint(equalTo: stack.widthAnchor),
-      planGrid.widthAnchor.constraint(equalTo: stack.widthAnchor),
-      planSection.widthAnchor.constraint(equalTo: stack.widthAnchor),
-      planHint.widthAnchor.constraint(equalTo: stack.widthAnchor),
-      planStatus.widthAnchor.constraint(equalTo: stack.widthAnchor),
-      windowError.widthAnchor.constraint(equalTo: stack.widthAnchor),
-      planWindow.widthAnchor.constraint(equalToConstant: 92),
+      stack.topAnchor.constraint(equalTo: view.topAnchor),
+      stack.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+      stack.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      stack.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+      tabs.widthAnchor.constraint(equalTo: stack.widthAnchor),
+      errorLabel.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -48),
+      planWindow.widthAnchor.constraint(equalToConstant: 112),
       planSeconds.widthAnchor.constraint(equalToConstant: 76),
-      transportSection.widthAnchor.constraint(equalTo: stack.widthAnchor),
-      transportGrid.widthAnchor.constraint(equalTo: stack.widthAnchor),
-      transportHintLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
-      transportStatusLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
-      creditReminderGrid.widthAnchor.constraint(equalTo: stack.widthAnchor),
-      creditAutoUseSection.widthAnchor.constraint(equalTo: stack.widthAnchor),
-      creditAutoUseGrid.widthAnchor.constraint(equalTo: stack.widthAnchor),
-      creditAutoUseHintLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
-      creditCardsHeader.widthAnchor.constraint(equalTo: stack.widthAnchor),
-      creditCardsStack.widthAnchor.constraint(equalTo: stack.widthAnchor),
-      creditCardsHintLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
-      creditAutoUseStatusLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
-      greetingSection.widthAnchor.constraint(equalTo: stack.widthAnchor),
-      greetingGrid.widthAnchor.constraint(equalTo: stack.widthAnchor),
-      greetingHintLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
-      greetingStatusLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
-      appearanceGrid.widthAnchor.constraint(equalTo: stack.widthAnchor),
-      refreshGrid.widthAnchor.constraint(equalTo: stack.widthAnchor),
-      errorLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
       quotaIntervalField.widthAnchor.constraint(equalToConstant: 76),
       creditsIntervalField.widthAnchor.constraint(equalToConstant: 76),
       firstCreditReminderField.widthAnchor.constraint(equalToConstant: 54),
       secondCreditReminderField.widthAnchor.constraint(equalToConstant: 54),
       creditAutoUseField.widthAnchor.constraint(equalToConstant: 76),
-      fontSizePopup.widthAnchor.constraint(equalToConstant: 126),
-      fiveHourStylePopup.widthAnchor.constraint(equalToConstant: 126),
-      sevenDayStylePopup.widthAnchor.constraint(equalToConstant: 126),
-      menuBarTimePopup.widthAnchor.constraint(equalToConstant: 150),
+      fontSizePopup.widthAnchor.constraint(equalToConstant: 172),
+      fiveHourStylePopup.widthAnchor.constraint(equalToConstant: 172),
+      sevenDayStylePopup.widthAnchor.constraint(equalToConstant: 172),
+      menuBarTimePopup.widthAnchor.constraint(equalToConstant: 172),
     ])
 
     store.onProviderChange = { [weak self] in
@@ -1118,21 +1059,20 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate {
     NSWorkspace.shared.open(FileManager.default.fileExists(atPath: log.path) ? log : directory)
   }
 
-  /// Fits the window to visible controls while preserving its top edge as asynchronous status changes.
-  /// Required vertical hugging keeps unused rows from stretching into the former fixed-height space.
+  /// 只测量当前页，按屏幕可用空间限制窗口高度。切页和异步状态变化时尽量固定窗口顶部。
   func resizeToFitContents() {
-    guard isViewLoaded, let window = view.window else { return }
+    guard isViewLoaded, let window = view.window,
+      let scroll = tabs.selectedTabViewItem?.view as? NSScrollView,
+      let document = scroll.documentView,
+      let screen = window.screen ?? NSScreen.main else { return }
     view.layoutSubtreeIfNeeded()
-    let preferredHeight = ceil((settingsStack?.fittingSize.height ?? 686) + 44)
-    let availableHeight = max(
-      320, (window.screen ?? NSScreen.main)?.visibleFrame.height ?? 900
-    ) - 80
-    let contentSize = NSSize(width: 460, height: min(preferredHeight, availableHeight))
-    let fittedFrame = window.frameRect(forContentRect: NSRect(origin: .zero, size: contentSize))
+    let visible = screen.visibleFrame.insetBy(dx: 0, dy: 20)
+    let extra = window.frame.height - scroll.frame.height
+    let height = min(visible.height, min(620, ceil(document.frame.height)) + extra)
     var frame = window.frame
-    guard abs(frame.height - fittedFrame.height) > 0.5 else { return }
-    frame.origin.y += frame.height - fittedFrame.height
-    frame.size = fittedFrame.size
+    guard height > extra, abs(frame.height - height) > 0.5 else { return }
+    frame.origin.y = max(visible.minY, min(frame.maxY, visible.maxY) - height)
+    frame.size.height = height
     window.setFrame(frame, display: window.isVisible)
   }
 
@@ -1222,19 +1162,71 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate {
     stepper.action = action
   }
 
-  /// Creates a compact section title matching native preference density.
-  private func sectionTitle(_ text: String) -> NSTextField {
-    let label = NSTextField(labelWithString: text)
-    label.font = .systemFont(ofSize: 13, weight: .semibold)
-    label.textColor = .labelColor
-    return label
+  /// 用 title 标记工具栏标签，symbol 指定系统图标，sections 按阅读顺序排列在独立的滚动区域内。
+  private func addPage(_ title: String, symbol: String, sections: [NSView]) {
+    let scroll = NSScrollView(frame: view.bounds)
+    scroll.drawsBackground = false
+    scroll.hasVerticalScroller = true
+    scroll.autohidesScrollers = true
+    scroll.hasHorizontalScroller = false
+    let document = SettingsContentView()
+    document.translatesAutoresizingMaskIntoConstraints = false
+    scroll.documentView = document
+    let stack = NSStackView(views: sections)
+    stack.orientation = .vertical
+    stack.alignment = .leading
+    stack.spacing = 20
+    stack.setContentHuggingPriority(.required, for: .vertical)
+    stack.translatesAutoresizingMaskIntoConstraints = false
+    document.addSubview(stack)
+    NSLayoutConstraint.activate([
+      document.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
+      stack.topAnchor.constraint(equalTo: document.topAnchor, constant: 12),
+      stack.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: 24),
+      stack.trailingAnchor.constraint(equalTo: document.trailingAnchor, constant: -24),
+      stack.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -24),
+    ])
+    for section in sections {
+      section.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+    }
+    let tab = NSTabViewItem(identifier: title)
+    tab.label = title
+    tab.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)
+    tab.view = scroll
+    tabs.addTabViewItem(tab)
   }
 
-  /// Creates a left-column setting label with restrained secondary emphasis.
+  /// 为 title 指定的设置组排列标题和内容。action 是可选的右侧操作按钮，rows 保留原有控件和事件绑定。
+  private func section(_ title: String, action: NSButton? = nil, rows: [NSView]) -> NSView {
+    let heading = NSTextField(labelWithString: title)
+    heading.font = .systemFont(ofSize: 13, weight: .semibold)
+    let header = NSStackView(views: [heading, NSView()])
+    header.alignment = .centerY
+    if let action { header.addArrangedSubview(action) }
+    let body = SettingsGroupView()
+    body.orientation = .vertical
+    body.alignment = .leading
+    body.spacing = 10
+    body.edgeInsets = NSEdgeInsets(top: 14, left: 16, bottom: 14, right: 16)
+    body.detachesHiddenViews = true
+    for row in rows {
+      body.addArrangedSubview(row)
+      row.widthAnchor.constraint(equalTo: body.widthAnchor, constant: -32).isActive = true
+    }
+    let group = NSStackView(views: [header, body])
+    group.orientation = .vertical
+    group.alignment = .leading
+    group.spacing = 8
+    header.widthAnchor.constraint(equalTo: group.widthAnchor).isActive = true
+    body.widthAnchor.constraint(equalTo: group.widthAnchor).isActive = true
+    return group
+  }
+
+  /// 控件左侧的名称使用主文字颜色，与下方说明和状态信息区分。
   private func settingLabel(_ text: String) -> NSTextField {
     let label = NSTextField(labelWithString: text)
-    label.font = .systemFont(ofSize: 12)
-    label.textColor = .secondaryLabelColor
+    label.font = .systemFont(ofSize: 13)
+    label.textColor = .labelColor
     return label
   }
 
@@ -1255,9 +1247,9 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate {
     stepper: NSStepper,
     unit: String
   ) -> NSStackView {
-    let unitLabel = NSTextField(labelWithString: unit)
-    unitLabel.font = .systemFont(ofSize: 12)
-    unitLabel.textColor = .secondaryLabelColor
+    let unitLabel = settingLabel(unit)
+    // 秒和分钟统一预留两个汉字的空间，让两行输入框及步进按钮垂直对齐。
+    unitLabel.widthAnchor.constraint(equalToConstant: 26).isActive = true
     return trailingControls([field, stepper, unitLabel])
   }
 
@@ -1269,27 +1261,67 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate {
   ) -> NSStackView {
     let prefix = settingLabel("提前")
     let unit = settingLabel("小时")
-    return trailingControls([toggle, prefix, field, stepper, unit])
+    return trailingControls([prefix, field, stepper, unit, toggle])
   }
 
   /// Creates a two-column settings grid with stable row and column spacing.
   private func settingsGrid(rows: [[NSView]]) -> NSGridView {
     let grid = NSGridView(views: rows)
-    grid.rowSpacing = 12
+    grid.yPlacement = .center
+    grid.rowAlignment = .none
+    grid.rowSpacing = 14
     grid.columnSpacing = 20
     grid.column(at: 0).xPlacement = .leading
     grid.column(at: 1).xPlacement = .fill
     return grid
   }
 
-  /// Creates a full-width divider between settings sections.
-  private func divider() -> NSBox {
-    let divider = NSBox()
-    divider.boxType = .separator
-    divider.translatesAutoresizingMaskIntoConstraints = false
-    divider.heightAnchor.constraint(equalToConstant: 1).isActive = true
-    divider.widthAnchor.constraint(equalToConstant: 412).isActive = true
-    return divider
+  /// 按设置页创建顺序返回工具栏 toolbar 的初始标签，避免导航和页面维护两套顺序。
+  func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+    tabs.tabViewItems.map { NSToolbarItem.Identifier($0.label) }
+  }
+
+  /// 工具栏 toolbar 只提供已经创建的设置页，不引入额外操作。
+  func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+    toolbarDefaultItemIdentifiers(toolbar)
+  }
+
+  /// 让工具栏 toolbar 中的每个标签都能用系统选中样式标出当前页。
+  func toolbarSelectableItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+    toolbarDefaultItemIdentifiers(toolbar)
+  }
+
+  /// 为 toolbar 创建 identifier 对应的标签。插入与预览时使用相同图文，只有实际插入时才绑定切页操作。
+  func toolbar(
+    _ toolbar: NSToolbar, itemForItemIdentifier identifier: NSToolbarItem.Identifier,
+    willBeInsertedIntoToolbar inserted: Bool
+  ) -> NSToolbarItem? {
+    guard let tab = tabs.tabViewItems.first(where: { $0.label == identifier.rawValue }) else { return nil }
+    let item = NSToolbarItem(itemIdentifier: identifier)
+    item.label = tab.label
+    item.image = tab.image
+    if inserted {
+      item.target = self
+      item.action = #selector(selectPage(_:))
+    }
+    return item
+  }
+
+  /// 根据工具栏按钮 sender 切换到已有页面。输入框沿用原本的结束编辑处理，不主动保存或刷新设置。
+  @objc private func selectPage(_ sender: NSToolbarItem) {
+    guard let current = tabs.selectedTabViewItem, current.label != sender.itemIdentifier.rawValue else { return }
+    guard view.window?.makeFirstResponder(nil) != false else {
+      sender.toolbar?.selectedItemIdentifier = NSToolbarItem.Identifier(current.label)
+      return
+    }
+    tabs.selectTabViewItem(withIdentifier: sender.itemIdentifier.rawValue)
+  }
+
+  /// 标签容器 tabView 切换到 item 时同步工具栏选中态和窗口尺寸，也覆盖键盘切页。
+  func tabView(_ tabView: NSTabView, didSelect item: NSTabViewItem?) {
+    guard let item else { return }
+    view.window?.toolbar?.selectedItemIdentifier = NSToolbarItem.Identifier(item.label)
+    resizeToFitContents()
   }
 
   /// Persists the quota field through the store's request-protection bounds.
@@ -1449,7 +1481,21 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate {
   }
 }
 
-/// Top-origin settings document that naturally opens at the first section inside a scroll view.
+/// 用系统外观下的轻量底色和细边框区分相关设置，不改变原生控件的交互。
+private final class SettingsGroupView: NSStackView {
+  /// 在 dirtyRect 指定的重绘区域内绘制圆角底色，随窗口的深浅外观调整对比度。
+  override func draw(_ dirtyRect: NSRect) {
+    let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+    let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 10, yRadius: 10)
+    NSColor.white.withAlphaComponent(dark ? 0.055 : 0.65).setFill()
+    path.fill()
+    NSColor.labelColor.withAlphaComponent(0.09).setStroke()
+    path.stroke()
+    super.draw(dirtyRect)
+  }
+}
+
+/// 每个设置页有独立的滚动文档，从顶部开始排列分组。
 private final class SettingsContentView: NSView {
   /// Uses a top-left origin so initial scrolling and expanding status rows preserve reading order.
   override var isFlipped: Bool { true }
