@@ -186,6 +186,53 @@ enum MenuBarQuotaImage {
     return image
   }
 
+  /// 在 22 点高的菜单栏图像内等分两行，按字形实际边界居中，避免美元符号和百分号互相挤压。
+  /// - 参数 upper：按用户选择放在上行的公司余额或剩余比例，查询异常时带有警告标记。
+  /// - 参数 lower：与上行来自同一份月度额度的另一项数值，两行使用相同字号和颜色。
+  /// - 参数 percent：公司剩余百分比，用于计算两行的动态颜色。为空时整张图跟随系统菜单栏颜色。
+  /// - 参数 personalSevenDay：同时使用个人额度时显示在左侧的个人 7 天剩余比例，为空时不占宽度。
+  static func agentPlan(
+    upper: String, lower: String, percent: Double?, personalSevenDay: String?
+  ) -> NSImage {
+    let tint = percent.flatMap(quotaColor)
+    let font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
+    let top = textLine(upper, font: font, color: tint ?? .black)
+    let bottom = textLine(lower, font: font, color: tint ?? .black)
+    let topBounds = glyphBounds(of: top)
+    let bottomBounds = glyphBounds(of: bottom)
+    // 给满额和常见的三位数美元余额预留宽度，减少余额变化时相邻图标的移动。
+    let reserved = maximumTextWidth(["100.00%", "$888.88"], font: font)
+    let planWidth = ceil(max(reserved, topBounds.width, bottomBounds.width)) + 2
+    let personal = personalSevenDay.map { value in
+      let neutral = tint == nil ? NSColor.black : NSColor.controlTextColor
+      let title = textLine(value, font: font, color: neutral)
+      let caption = textLine("个人 7 天", font: .systemFont(ofSize: 9, weight: .medium), color: neutral)
+      let width = ceil(max(glyphBounds(of: title).width, glyphBounds(of: caption).width))
+      return (title: title, caption: caption, width: width)
+    }
+    let planOrigin = personal.map { $0.width + 6 } ?? 0
+    let imageSize = NSSize(width: planOrigin + planWidth, height: 22)
+    let image = NSImage(size: imageSize, flipped: false) { _ in
+      guard let context = NSGraphicsContext.current?.cgContext else { return false }
+      context.saveGState()
+      defer { context.restoreGState() }
+      context.textMatrix = .identity
+      if let personal {
+        draw(personal.title, bounds: glyphBounds(of: personal.title), origin: 0,
+          width: personal.width, regionMinY: 11, regionHeight: 11, in: context)
+        draw(personal.caption, bounds: glyphBounds(of: personal.caption), origin: 0,
+          width: personal.width, regionMinY: 0, regionHeight: 11, in: context)
+      }
+      draw(top, bounds: topBounds, origin: planOrigin, width: planWidth,
+        regionMinY: 11, regionHeight: 11, in: context)
+      draw(bottom, bounds: bottomBounds, origin: planOrigin, width: planWidth,
+        regionMinY: 0, regionHeight: 11, in: context)
+      return true
+    }
+    image.isTemplate = tint == nil
+    return image
+  }
+
   /// Creates a Core Text line with one explicit font and color for deterministic glyph measurement.
   private static func textLine(_ text: String, font: NSFont, color: NSColor) -> CTLine {
     CTLineCreateWithAttributedString(

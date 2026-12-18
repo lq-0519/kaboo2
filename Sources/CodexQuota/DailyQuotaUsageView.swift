@@ -22,7 +22,7 @@ final class DailyQuotaUsageView: NSView {
     super.init(frame: frameRect)
     translatesAutoresizingMaskIntoConstraints = false
 
-    let title = NSTextField(labelWithString: "7 天额度消耗趋势")
+    let title = NSTextField(labelWithString: "个人 Codex · 7 天用量")
     title.font = .systemFont(ofSize: 14, weight: .semibold)
     title.textColor = QuotaPopoverColors.primaryText
     todayLabel.font = .monospacedDigitSystemFont(ofSize: 14, weight: .semibold)
@@ -92,7 +92,7 @@ final class DailyQuotaUsageView: NSView {
       recentTotalLabel.stringValue = "近 7 天累计约 \(Self.percent(total))"
       detailLabel.stringValue = "按一轮 7 天额度统计"
     }
-    chart.update(days: days)
+    chart.update(days: days.map { UsageColumn(date: $0.date, amount: $0.usedPercent) })
   }
 
   /// 保留一位小数，并把未达到显示精度的正数与真正的零区分开。
@@ -104,7 +104,9 @@ final class DailyQuotaUsageView: NSView {
 }
 
 /// 绘制同一纵轴上的七个日用量柱，每列使用原生提示和辅助功能标签提供完整数值。
-private final class DailyQuotaUsageChartView: NSView {
+final class DailyQuotaUsageChartView: NSView {
+  /// 美元图按北京时间切日，使用独立刻度，区分基础和加量包消费。
+  private var dollars = false
   /// 公历的星期编号从周日为 1 开始，按编号查表生成两个字的横轴标签。
   private static let weekdayLabels = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"]
 
@@ -115,7 +117,7 @@ private final class DailyQuotaUsageChartView: NSView {
   private let columns = (0..<7).map { _ in NSView() }
 
   /// 与每一列对应的用量和日期，由旧到新排列。
-  private var days: [DailyQuotaUsageDay] = []
+  private var days: [UsageColumn] = []
 
   /// 纵轴上限为最高日用量加 5 个百分点，最多显示到 100%。暂无记录时以 0% 为基准。
   private var axisMaximum: Double = 5
@@ -123,7 +125,7 @@ private final class DailyQuotaUsageChartView: NSView {
   /// 以本机当前时区换算横轴星期和悬停提示的具体日期。
   private var calendar: Calendar {
     var calendar = Calendar(identifier: .gregorian)
-    calendar.timeZone = .autoupdatingCurrent
+    calendar.timeZone = dollars ? TimeZone(identifier: "Asia/Shanghai")! : .autoupdatingCurrent
     return calendar
   }
 
@@ -158,11 +160,13 @@ private final class DailyQuotaUsageChartView: NSView {
     fatalError("init(coder:) is not supported")
   }
 
-  /// 应用新快照时重算纵轴，并为每个自然日同步一份可悬停和朗读的记录说明。
-  func update(days: [DailyQuotaUsageDay]) {
+  /// 从 days 取最近七列，根据 dollars 选择美元或百分比刻度，同时更新各列的辅助说明。
+  func update(days: [UsageColumn], dollars: Bool = false) {
+    guard self.days != days || self.dollars != dollars else { return }
+    self.dollars = dollars
     self.days = Array(days.suffix(columns.count))
-    let maximum = self.days.compactMap(\.usedPercent).max() ?? 0
-    axisMaximum = min(100, maximum + 5)
+    let maximum = self.days.compactMap(\.amount).max() ?? 0
+    axisMaximum = dollars ? max(0.04, ceil(maximum * 25) / 25) : min(100, maximum + 5)
 
     for (index, column) in columns.enumerated() {
       let description = self.days.indices.contains(index) ? dayDescription(at: index) : nil
@@ -198,7 +202,7 @@ private final class DailyQuotaUsageChartView: NSView {
       line.lineWidth = 1
       line.stroke()
       drawText(
-        DailyQuotaUsageView.percent(tick), font: axisFont, color: QuotaPopoverColors.secondaryText,
+        valueText(tick), font: axisFont, color: QuotaPopoverColors.secondaryText,
         alignedAt: NSPoint(x: plot.minX - 5, y: y), rightAligned: true
       )
     }
@@ -214,25 +218,49 @@ private final class DailyQuotaUsageChartView: NSView {
       let weekdayColor = isToday ? QuotaPopoverColors.accentText : QuotaPopoverColors.secondaryText
       drawText(weekdayText, font: font, color: weekdayColor, alignedAt: NSPoint(x: x, y: 7))
 
-      guard let value = day.usedPercent else { continue }
+      guard let value = day.amount else {
+        if dollars {
+          drawText("—", font: font, color: weekdayColor, alignedAt: NSPoint(x: x, y: plot.minY + 9))
+        }
+        continue
+      }
       var barTop = plot.minY
       if value > 0 {
         // 正用量至少画 2 点以便看清；超过纵轴上限时柱高封顶，文字仍显示实际值。
         let height = max(2, plot.height * CGFloat(min(value, axisMaximum) / axisMaximum))
         let barWidth = min(22, width * 0.59)
         let bar = NSRect(x: x - barWidth / 2, y: plot.minY, width: barWidth, height: height)
-        let barColor = isToday ? QuotaPopoverColors.todayBar : QuotaPopoverColors.historyBar
+        let barColor = dollars ? NSColor.systemIndigo.withAlphaComponent(isToday ? 1 : 0.74)
+          : (isToday ? QuotaPopoverColors.todayBar : QuotaPopoverColors.historyBar)
         barColor.setFill()
         let corner = min(3, height / 2)
-        NSBezierPath(roundedRect: bar, xRadius: corner, yRadius: corner).fill()
+        let path = NSBezierPath(roundedRect: bar, xRadius: corner, yRadius: corner)
+        path.fill()
+        if dollars && day.booster > 0 {
+          NSGraphicsContext.saveGraphicsState()
+          path.addClip()
+          NSColor.systemPurple.setFill()
+          let top = height * CGFloat(min(1, day.booster / value))
+          NSBezierPath(rect: NSRect(x: bar.minX, y: bar.maxY - top, width: barWidth, height: top)).fill()
+          NSGraphicsContext.restoreGraphicsState()
+        }
         barTop = bar.maxY
       }
       let valueColor = isToday ? QuotaPopoverColors.accentText : QuotaPopoverColors.primaryText
       drawText(
-        DailyQuotaUsageView.percent(value), font: font, color: valueColor,
+        valueText(value), font: font, color: valueColor,
         alignedAt: NSPoint(x: x, y: barTop + 9)
       )
     }
+  }
+
+  /// 将 value 转为短刻度，大额用量在悬停时仍可查看完整小数。
+  private func valueText(_ value: Double) -> String {
+    guard dollars else { return DailyQuotaUsageView.percent(value) }
+    if value == 0 { return "0" }
+    if value >= 1000 { return String(format: "%.1fk", value / 1000) }
+    if value >= 100 { return String(format: "%.1f", value) }
+    return AgentPlanBalance.dollars(value)
   }
 
   /// 生成悬停和 VoiceOver 共用的日期与观测用量说明。
@@ -240,7 +268,11 @@ private final class DailyQuotaUsageChartView: NSView {
     let day = days[index]
     let date = calendar.dateComponents([.month, .day], from: day.date)
     let dateText = "\(date.month ?? 0)月\(date.day ?? 0)日"
-    guard let value = day.usedPercent else { return "\(dateText)，暂无数据" }
+    guard let value = day.amount else { return "\(dateText)，暂无数据" }
+    if dollars {
+      return "\(dateText)，合计 \(AgentPlanBalance.dollars(value)) USD，基础额度 "
+        + "\(AgentPlanBalance.dollars(max(0, value - day.booster)))，加量包 \(AgentPlanBalance.dollars(day.booster))"
+    }
     return "\(dateText)，已用约 \(DailyQuotaUsageView.percent(value))"
   }
 

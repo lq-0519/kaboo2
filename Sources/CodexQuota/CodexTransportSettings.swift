@@ -42,7 +42,7 @@ final class CodexTransportSettings {
   ]
 
   /// Codex home is injectable so verification can operate entirely in a disposable directory.
-  private let homeURL: URL
+  let homeURL: URL
 
   /// Optional executable override supports isolated compatibility checks without changing PATH.
   private let executableURL: URL?
@@ -110,7 +110,7 @@ final class CodexTransportSettings {
   /// Restricts editing to the built-in OpenAI configuration and this utility's exact HTTP provider.
   /// Uses the user layer's version so concurrent edits fail instead of replacing a newer config.
   private func inspect(_ session: AppServerSession) throws -> (
-    snapshot: CodexTransportSnapshot, version: String
+    snapshot: CodexTransportSnapshot, version: String, config: [String: Any], user: [String: Any]
   ) {
     let response = try session.call(
       method: "config/read", params: ["includeLayers": true], redactResponse: true
@@ -150,7 +150,106 @@ final class CodexTransportSettings {
     } else {
       restriction = nil
     }
-    return (CodexTransportSnapshot(mode: mode, restriction: restriction, configPath: path), version)
+    return (CodexTransportSnapshot(mode: mode, restriction: restriction, configPath: path),
+      version, config, userConfig)
+  }
+
+  /// 按已合并的配置识别提供方。requested 是用户想要的原始窗口，空值表示保留或还原公司默认值。
+  /// 只在公司模式下覆盖，记录缺省和显式设置的区别，切回个人时仅清理本工具残留的覆盖。
+  func provider(requested: Int?) throws -> ProviderConfiguration {
+    try withSession { session in
+      let stamp = ProviderConfiguration.stamp(homeURL)
+      let before = try inspect(session)
+      guard stamp == ProviderConfiguration.stamp(homeURL) else {
+        throw CodexQuotaError.transport("配置正在变化，请稍后重试")
+      }
+      let id = before.config["model_provider"] as? String ?? "openai"
+      let model = before.config["model"] as? String
+      let isPlan = id == "arkcli-agent-plan"
+      let path = before.snapshot.configPath
+      let defaults = UserDefaults.standard
+      let overlayKey = "agentPlan.override." + path
+      let personalKey = "agentPlan.personalWindow." + path
+      let windowKey = "model_context_window"
+      let current = before.user[windowKey] as? Int
+      let stored = defaults.dictionary(forKey: overlayKey) as? [String: Int]
+      let owned = stored != nil && current == stored?["written"]
+      let base = owned ? stored?["original"] : current
+      var updated = false
+      let supported = isPlan
+        ? ((before.config["profile"] as? String ?? "").isEmpty
+          && before.user["model_provider"] as? String == id && !(model ?? "").isEmpty)
+        : before.snapshot.mode != nil && before.snapshot.restriction == nil
+      if supported {
+        let target: Int?
+        if isPlan {
+          target = requested ?? base
+        } else if owned {
+          target = defaults.object(forKey: personalKey) as? Int
+        } else {
+          target = current
+        }
+        if target != current {
+          let value: Any = target.map { NSNumber(value: $0) as Any } ?? NSNull()
+          let edit: [String: Any] = [
+            "keyPath": windowKey, "value": value, "mergeStrategy": "replace",
+          ]
+          let result = try session.call(method: "config/batchWrite", params: [
+            "edits": [edit], "filePath": path, "expectedVersion": before.version,
+            "reloadUserConfig": false,
+          ])
+          guard result["status"] as? String == "ok" else {
+            throw CodexQuotaError.transport("上下文窗口写入失败")
+          }
+          if isPlan, let requested {
+            var entry = ["written": requested]
+            entry["original"] = base
+            defaults.set(entry, forKey: overlayKey)
+          }
+          let after = try inspect(session)
+          guard after.user[windowKey] as? Int == target,
+            (after.config["model_provider"] as? String ?? "openai") == id
+          else { throw CodexQuotaError.transport("上下文配置已变化，请重新读取") }
+          updated = true
+        }
+        if !isPlan { defaults.set(target, forKey: personalKey) }
+        if !isPlan || requested == nil || target == base { defaults.removeObject(forKey: overlayKey) }
+      }
+      // 只为设置页补全原始窗口。公司自定义值由偏好单独显示，不能把回显值写回配置。
+      let explicitWindow = owned
+        ? (isPlan ? base : defaults.object(forKey: personalKey) as? Int)
+        : (before.config[windowKey] as? Int ?? current)
+      let original = explicitWindow ?? catalogWindow(
+        model: model, path: before.config["model_catalog_json"] as? String, provider: id)
+      return ProviderConfiguration(
+        home: homeURL, stamp: updated ? ProviderConfiguration.stamp(homeURL) : stamp, provider: id,
+        isSupported: supported, originalWindow: original, changedWindow: updated)
+    }
+  }
+
+  /// 按 model 精确匹配模型目录的原始 context_window，避免把最大值或扣除预留后的有效值填入输入框。
+  /// path 指向当前配置的模型目录；只有 provider 属于个人订阅且未指定目录时才回退到桌面缓存。
+  private func catalogWindow(model: String?, path: String?, provider: String) -> Int? {
+    guard let model, !model.isEmpty else { return nil }
+    let catalogs: [URL]
+    if let path, !path.isEmpty {
+      catalogs = [URL(fileURLWithPath: (path as NSString).expandingTildeInPath, relativeTo: homeURL)]
+    } else if provider == "openai" || provider == Self.httpProviderID {
+      catalogs = ["models_cache.codex_work_desktop.json", "models_cache.json"]
+        .map { homeURL.appendingPathComponent($0) }
+    } else {
+      return nil
+    }
+    for url in catalogs {
+      guard let data = try? Data(contentsOf: url, options: .mappedIfSafe),
+        let catalog = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+        let models = catalog["models"] as? [[String: Any]],
+        let item = models.first(where: { $0["slug"] as? String == model }),
+        let window = item["context_window"] as? Int, window > 0
+      else { continue }
+      return window
+    }
+    return nil
   }
 
   /// Accepts only the provider created here; never replaces an unrelated object with the same ID.

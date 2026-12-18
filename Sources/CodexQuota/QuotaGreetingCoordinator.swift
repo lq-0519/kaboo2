@@ -165,8 +165,8 @@ final class QuotaGreetingCoordinator {
     onChange?()
   }
 
-  /// Records confirmed quota-cycle changes atomically and merges simultaneous window resets into one job.
-  func observe(snapshot: QuotaSnapshot, auth: CodexAuth) {
+  /// 根据 snapshot 更新 auth 所属个人账号的周期基线；allowAutomatic 为假时只更新基线，不补发公司模式下的问候。
+  func observe(snapshot: QuotaSnapshot, auth: CodexAuth, allowAutomatic: Bool) {
     guard isAvailable, state.enabled else { return }
     do {
       guard state.accountKey == QuotaResetDetector.accountKey(auth.accountID),
@@ -199,6 +199,12 @@ final class QuotaGreetingCoordinator {
         }
         state.baselines[key] = GreetingBaseline(
           resetsAt: window.resetsAt, remaining: window.remainingPercent)
+      }
+      if !allowAutomatic {
+        retryWork?.cancel()
+        if !needsReview && !isSending { state.job = nil; state.deferredCycles = [] }
+        try persist()
+        return
       }
       if !cycles.isEmpty && !needsReview {
         if isSending {

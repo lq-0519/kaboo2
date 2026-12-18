@@ -8,8 +8,18 @@ final class PopoverViewController: NSViewController {
   /// 在弹窗首屏展示今天和最近七个本地自然日观察到的七天额度消耗。
   private let dailyQuotaUsageView = DailyQuotaUsageView()
 
-  /// 容纳整个弹窗的滚动视图，重新打开时定位到顶部的趋势图。
+  /// 公司额度始终位于个人重置卡下方，两套数据互不遮挡。
+  private let planView = AgentPlanView(frame: .zero)
+  /// 状态显示实际运行中的提供方，空闲时标注全局默认值。
+  private let routeLabel = NSTextField(labelWithString: "")
+  /// 有配置读取错误或上下文窗口重载提示时展开。
+  private let routeNotice = NSTextField(wrappingLabelWithString: "")
+
+  /// 弹窗默认完整展开，仅在屏幕高度不足时保留滚轮和触控板滚动。
   private let scrollView = NSScrollView()
+
+  /// 同时容纳正文、上下留白和贴边分隔线，为弹窗提供完整的布局高度。
+  private let document = FlippedDocumentView()
 
   /// Five-hour quota view placed first to match the status-item order.
   private let fiveHourView = QuotaRowView()
@@ -31,9 +41,6 @@ final class PopoverViewController: NSViewController {
 
   /// Dynamic stack containing individual reset-credit cards or one empty state.
   private let creditsStack = NSStackView()
-
-  /// Full vertical content stack used to calculate the popover's exact required height.
-  private let contentStack = NSStackView()
 
   /// Active credit cards retained for local one-second countdown ticks.
   private var creditRows: [ResetCreditRowView] = []
@@ -89,18 +96,23 @@ final class PopoverViewController: NSViewController {
 
     scrollView.translatesAutoresizingMaskIntoConstraints = false
     scrollView.drawsBackground = false
-    scrollView.hasVerticalScroller = true
-    scrollView.autohidesScrollers = true
+    scrollView.hasVerticalScroller = false
+    scrollView.verticalScrollElasticity = .none
     scrollView.hasHorizontalScroller = false
     view.addSubview(scrollView)
 
-    let document = FlippedDocumentView()
     document.translatesAutoresizingMaskIntoConstraints = false
     scrollView.documentView = document
 
     let titleLabel = NSTextField(labelWithString: "Codex 用量")
     titleLabel.font = .systemFont(ofSize: 16, weight: .semibold)
     titleLabel.textColor = QuotaPopoverColors.primaryText
+    routeLabel.font = .systemFont(ofSize: 11, weight: .medium)
+    routeLabel.textColor = QuotaPopoverColors.accentText
+    routeLabel.lineBreakMode = .byTruncatingTail
+    routeLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    routeNotice.font = .systemFont(ofSize: 11)
+    routeNotice.textColor = .systemOrange
 
     progressIndicator.style = .spinning
     progressIndicator.controlSize = .small
@@ -112,6 +124,7 @@ final class PopoverViewController: NSViewController {
       views: [
         titleLabel,
         headerSpacer,
+        routeLabel,
         progressIndicator,
         refreshButton,
         settingsButton,
@@ -169,8 +182,13 @@ final class PopoverViewController: NSViewController {
     let fiveHourDivider = divider()
     let quotaDivider = divider()
     let footerDivider = divider()
+    let planDivider = divider(betweenAccounts: true)
+    // 栈内只为粗分隔线预留高度，实际色条放在滚动文档上，避开正文两侧的缩进。
+    let planDividerSlot = NSView()
+    let contentStack = NSStackView()
     for arrangedView in [
       header,
+      routeNotice,
       headerDivider,
       dailyQuotaUsageView,
       dailyUsageDivider,
@@ -182,6 +200,8 @@ final class PopoverViewController: NSViewController {
       quotaDivider,
       creditsHeader,
       creditsStack,
+      planDividerSlot,
+      planView,
       footerDivider,
       freshnessLabel,
     ] {
@@ -193,6 +213,7 @@ final class PopoverViewController: NSViewController {
     contentStack.detachesHiddenViews = true
     contentStack.translatesAutoresizingMaskIntoConstraints = false
     document.addSubview(contentStack)
+    document.addSubview(planDivider)
 
     NSLayoutConstraint.activate([
       scrollView.topAnchor.constraint(equalTo: view.topAnchor),
@@ -205,6 +226,13 @@ final class PopoverViewController: NSViewController {
       contentStack.trailingAnchor.constraint(equalTo: document.trailingAnchor, constant: -18),
       contentStack.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -16),
       header.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
+      routeNotice.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
+      planDividerSlot.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
+      planDividerSlot.heightAnchor.constraint(equalTo: planDivider.heightAnchor),
+      planDivider.topAnchor.constraint(equalTo: planDividerSlot.topAnchor),
+      planDivider.leadingAnchor.constraint(equalTo: document.leadingAnchor),
+      planDivider.trailingAnchor.constraint(equalTo: document.trailingAnchor),
+      planView.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
       dailyQuotaUsageView.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
       planSummaryView.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
       fiveHourView.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
@@ -253,6 +281,12 @@ final class PopoverViewController: NSViewController {
   /// 在面板可见更新或打开前准备时，同步额度、套餐说明、重置卡、刷新状态和内容高度。
   /// 仅在已有成功快照且缺少五小时窗口时显示套餐说明，避免将加载中或首次查询失败误判为无额度。
   private func renderSnapshot(maximumHeight: CGFloat) {
+    let provider = store.provider
+    routeLabel.stringValue = provider.summary
+    routeLabel.toolTip = provider.summary
+    routeNotice.stringValue = provider.message
+    routeNotice.isHidden = provider.message.isEmpty
+    planView.update(store)
     dailyQuotaUsageView.update(days: store.recentDailyQuotaUsage())
     let snapshot = store.quotaSnapshot
     let showsPlanSummary = snapshot != nil && snapshot?.fiveHour == nil
@@ -298,12 +332,20 @@ final class PopoverViewController: NSViewController {
     return button
   }
 
-  /// Creates a full-width semantic divider for major information groups.
-  private func divider() -> NSBox {
+  /// betweenAccounts 只在个人与公司额度之间启用，使用实心色条加粗分界，其他分隔线沿用系统样式。
+  private func divider(betweenAccounts: Bool = false) -> NSBox {
     let box = NSBox()
-    box.boxType = .separator
+    if betweenAccounts {
+      box.boxType = .custom
+      box.titlePosition = .noTitle
+      box.borderWidth = 0
+      box.fillColor = QuotaPopoverColors.secondaryText.withAlphaComponent(0.50)
+      box.cornerRadius = 0
+    } else {
+      box.boxType = .separator
+    }
     box.translatesAutoresizingMaskIntoConstraints = false
-    box.heightAnchor.constraint(equalToConstant: 1).isActive = true
+    box.heightAnchor.constraint(equalToConstant: betweenAccounts ? 3 : 1).isActive = true
     return box
   }
 
@@ -352,11 +394,10 @@ final class PopoverViewController: NSViewController {
     return label
   }
 
-  /// 按内容自然高度展开到显示器允许的上限，超出的内容由原有滚动视图承载。
+  /// 按当前宽度下文档的实际高度展开，包含贴边分隔线和换行文字。maximumHeight 为菜单栏下方的可用高度。
   private func updatePreferredContentSize(maximumHeight: CGFloat) {
     view.layoutSubtreeIfNeeded()
-    let verticalInsets: CGFloat = 32
-    let requiredHeight = ceil(contentStack.fittingSize.height + verticalInsets)
+    let requiredHeight = ceil(document.frame.height)
     let boundedHeight = min(maximumHeight, max(260, requiredHeight))
     let size = NSSize(width: 380, height: boundedHeight)
     if preferredContentSize != size {
@@ -374,6 +415,7 @@ final class PopoverViewController: NSViewController {
       let now = Date()
       self.sevenDayView.updateCountdown(now: now)
       self.fiveHourView.updateCountdown(now: now)
+      self.planView.updateCountdown()
       for row in self.creditRows {
         row.updateCountdown(now: now)
       }

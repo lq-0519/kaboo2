@@ -37,6 +37,19 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate {
   /// Reads and edits Codex's saved transport independently of quota or card refresh operations.
   private let transportSettings = CodexTransportSettings()
 
+  /// 切换菜单栏中公司剩余美元和剩余百分比的上下顺序，两项始终同时显示。
+  private let planOrder = NSPopUpButton()
+  /// 独立刷新周期，单位为秒。
+  private let planSeconds = NSTextField()
+  /// 展示当前原始窗口或已保存的公司自定义值，只有手动应用后才改变偏好。
+  private let planWindow = NSTextField()
+  /// 区分自动回显和用户输入，避免刷新覆盖未提交的数字或误存个人窗口。
+  private var planWindowEdited = false
+  /// 反馈当前提供方、上下文窗口和配置读取状态。
+  private let planStatus = NSTextField(wrappingLabelWithString: "")
+  /// 输入错误仅在设置内展示，不影响已有的上下文选择。
+  private let windowError = NSTextField(wrappingLabelWithString: "")
+
   /// Explicit HTTP or WebSocket-first choice, disabled until the saved configuration is known.
   private let transportPopup = NSPopUpButton(frame: .zero, pullsDown: false)
 
@@ -528,6 +541,39 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate {
       ]
     )
 
+    planOrder.addItems(withTitles: ["美元在上，百分比在下", "百分比在上，美元在下"])
+    planOrder.target = self
+    planOrder.action = #selector(planOrderChanged)
+    planOrder.setAccessibilityLabel("Agent Plan 菜单栏显示顺序")
+    configureNumberField(planSeconds, minimum: 10, maximum: 86400, action: #selector(planIntervalChanged))
+    planSeconds.setAccessibilityLabel("Agent Plan 刷新秒数")
+    planWindow.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+    planWindow.alignment = .right
+    planWindow.placeholderString = "暂未读取"
+    planWindow.setAccessibilityLabel("Agent Plan 上下文 token 数")
+    planWindow.delegate = self
+    planWindow.target = self
+    planWindow.action = #selector(applyPlanWindow)
+    let apply = NSButton(title: "应用", target: self, action: #selector(applyPlanWindow))
+    let reset = NSButton(title: "恢复默认", target: self, action: #selector(clearPlanWindow))
+    for button in [apply, reset] { button.controlSize = .small }
+    let planGrid = settingsGrid(rows: [
+      [settingLabel("显示顺序"), trailingControls([planOrder])],
+      [settingLabel("额度刷新"), trailingControls([planSeconds, settingLabel("秒")])],
+      [settingLabel("上下文窗口（tokens）"), trailingControls([planWindow, apply, reset])],
+    ])
+    let planHint = NSTextField(wrappingLabelWithString:
+      "在 Ark Connector 切换到公司或还原到个人，或手动修改生效的公司上下文窗口后，小工具会等任务结束再重启 Codex。不会修改已有聊天的模型或提供方。")
+    for label in [planHint, planStatus, windowError] {
+      label.font = .systemFont(ofSize: 11)
+      label.textColor = .secondaryLabelColor
+    }
+    windowError.textColor = .systemRed
+    windowError.isHidden = true
+    let planSection = NSStackView(views: [planGrid, windowError, planHint, planStatus])
+    planSection.orientation = .vertical
+    planSection.alignment = .leading
+    planSection.spacing = 8
     let transportGrid = settingsGrid(rows: [
       [settingLabel("连接方式"), trailingControls([transportPopup])],
     ])
@@ -543,6 +589,9 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate {
       views: [
         sectionTitle("通用"),
         generalGrid,
+        divider(),
+        sectionTitle("Agent Plan"),
+        planSection,
         divider(),
         sectionTitle("Codex 连接"),
         transportSection,
@@ -590,6 +639,13 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate {
       stack.trailingAnchor.constraint(equalTo: settingsContentView.trailingAnchor, constant: -24),
       stack.bottomAnchor.constraint(equalTo: settingsContentView.bottomAnchor, constant: -22),
       generalGrid.widthAnchor.constraint(equalTo: stack.widthAnchor),
+      planGrid.widthAnchor.constraint(equalTo: stack.widthAnchor),
+      planSection.widthAnchor.constraint(equalTo: stack.widthAnchor),
+      planHint.widthAnchor.constraint(equalTo: stack.widthAnchor),
+      planStatus.widthAnchor.constraint(equalTo: stack.widthAnchor),
+      windowError.widthAnchor.constraint(equalTo: stack.widthAnchor),
+      planWindow.widthAnchor.constraint(equalToConstant: 92),
+      planSeconds.widthAnchor.constraint(equalToConstant: 76),
       transportSection.widthAnchor.constraint(equalTo: stack.widthAnchor),
       transportGrid.widthAnchor.constraint(equalTo: stack.widthAnchor),
       transportHintLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
@@ -620,6 +676,9 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate {
       menuBarTimePopup.widthAnchor.constraint(equalToConstant: 150),
     ])
 
+    store.onProviderChange = { [weak self] in
+      self?.renderPlanStatus()
+    }
     store.onGreetingChange = { [weak self] in
       guard let self, self.isViewLoaded else { return }
       self.renderGreeting()
@@ -639,6 +698,7 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate {
   /// Renders cached settings immediately and obtains a display-only fresh list on every opening.
   override func viewWillAppear() {
     super.viewWillAppear()
+    fillPlanWindow(force: true)
     render()
     updateTransport()
     store.refreshCreditsForSettings()
@@ -713,7 +773,9 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate {
     guard let field = obj.object as? NSTextField else {
       return
     }
-    if field === quotaIntervalField {
+    if field === planSeconds {
+      planIntervalChanged()
+    } else if field === quotaIntervalField {
       commitQuotaInterval()
     } else if field === creditsIntervalField {
       commitCreditsInterval()
@@ -724,8 +786,82 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate {
     }
   }
 
+  /// 根据 obj 中的输入控件识别手动编辑，重新输入相同数字也允许显式保存为公司窗口。
+  func controlTextDidChange(_ obj: Notification) {
+    if obj.object as? NSTextField === planWindow { planWindowEdited = true }
+  }
+
+  /// 优先展示已保存的公司窗口，否则回显当前提供方的原始窗口。force 用于重新打开设置或明确恢复默认。
+  private func fillPlanWindow(force: Bool = false) {
+    let route = store.provider
+    let text = (route.window ?? route.config?.originalWindow).map(String.init) ?? ""
+    guard force || (!planWindowEdited && text != planWindow.stringValue) else { return }
+    planWindowEdited = false
+    planWindow.stringValue = text
+    windowError.isHidden = true
+  }
+
+  /// 显示配置读取状态，并注明当前窗口来自个人配置还是公司配置。
+  private func renderPlanStatus() {
+    let route = store.provider
+    fillPlanWindow()
+    var messages = [route.summary]
+    if let config = route.config, let value = config.originalWindow {
+      let source = config.isPlan ? "公司默认" : (config.isSupported ? "个人窗口" : "模型窗口")
+      messages.append("\(source) \(value) tokens")
+    }
+    if let custom = route.window {
+      messages.append("已保存 \(custom) tokens" + (route.config?.isPlan == true ? "" : "，下次使用公司模式时应用"))
+    }
+    if !route.message.isEmpty { messages.append(route.message) }
+    planStatus.stringValue = messages.joined(separator: " · ")
+    planStatus.textColor = route.message.isEmpty ? .secondaryLabelColor : .systemOrange
+    resizeToFitContents()
+  }
+
+  /// 保存选中的上下顺序，使用已有的月额度立即重绘菜单栏，无需重新查询。
+  @objc private func planOrderChanged() {
+    store.planPercentFirst = planOrder.indexOfSelectedItem == 1
+  }
+
+  /// 保存员工额度刷新秒数，并回显限制范围后的实际值。
+  @objc private func planIntervalChanged() {
+    store.planInterval = planSeconds.integerValue
+    planSeconds.integerValue = store.planInterval
+  }
+
+  /// 将输入的正整数保存为公司原始上下文窗口；不在编辑过程中触发重启。
+  @objc private func applyPlanWindow() {
+    guard planWindowEdited else { return }
+    let text = planWindow.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+      .replacingOccurrences(of: ",", with: "")
+    if text.isEmpty { clearPlanWindow(); return }
+    guard let value = Int(text), value > 0, value <= Int(Int32.max) else {
+      windowError.stringValue = "请输入正整数 token 数，或留空跟随默认值"
+      windowError.isHidden = false
+      resizeToFitContents()
+      return
+    }
+    windowError.isHidden = true
+    planWindowEdited = false
+    planWindow.stringValue = String(value)
+    store.provider.setWindow(value)
+    renderPlanStatus()
+  }
+
+  /// 清空本工具的窗口覆盖，恢复本次 Ark Connector 写入的原值。
+  @objc private func clearPlanWindow() {
+    windowError.isHidden = true
+    store.provider.setWindow(nil)
+    fillPlanWindow(force: true)
+    renderPlanStatus()
+  }
+
   /// Synchronizes every control from persisted values and current macOS service state.
   private func render() {
+    planOrder.selectItem(at: store.planPercentFirst ? 1 : 0)
+    if planSeconds.currentEditor() == nil { planSeconds.integerValue = store.planInterval }
+    renderPlanStatus()
     renderGreeting()
     if creditAutoUseField.currentEditor() == nil {
       creditAutoUseField.integerValue = store.creditAutoUseLeadMinutes

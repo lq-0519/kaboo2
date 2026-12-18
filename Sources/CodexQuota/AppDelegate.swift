@@ -132,6 +132,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let showsFiveHourQuota = store.quotaSnapshot == nil || fiveHourWindow != nil
     let fiveHourTitle = DisplayFormatter.percent(fiveHourWindow?.remainingPercent)
     let sevenDayTitle = DisplayFormatter.percent(sevenDayWindow?.remainingPercent)
+    let provider = store.provider
+    if provider.showsPlan {
+      let balance = store.planBalance
+      // 两行取自同一次月度余额查询，日明细和个人重置时间都不参与公司额度的展示。
+      let dollars = balance?.title(percent: false) ?? "—"
+      let percentage = balance?.title(percent: true) ?? "—"
+      let percentFirst = store.planPercentFirst
+      let upper = (store.planError == nil ? "" : "⚠ ") + (percentFirst ? percentage : dollars)
+      let lower = percentFirst ? dollars : percentage
+      let personal = provider.activity.personal && provider.activity.plan ? sevenDayTitle : nil
+      let color = store.menuBarDynamicColorsEnabled ? balance?.window.remainingPercent : nil
+      let key = [
+        "AP", upper, lower, personal ?? "", String(color ?? -1), button.effectiveAppearance.name.rawValue,
+      ].joined(separator: "|")
+      if key != lastStatusPresentationKey {
+        button.effectiveAppearance.performAsCurrentDrawingAppearance {
+          let image = MenuBarQuotaImage.agentPlan(
+            upper: upper, lower: lower, percent: color, personalSevenDay: personal)
+          button.title = ""
+          button.image = image
+          statusItem.length = image.size.width + 8
+        }
+        lastStatusPresentationKey = key
+      }
+      let hint = [provider.summary, provider.message, "个人 7 天剩余 \(sevenDayTitle)",
+        balance == nil ? "Agent Plan 暂无数据" : "Agent Plan 剩余 \(dollars) · \(percentage)",
+        store.planError ?? "",
+      ].filter { !$0.isEmpty }.joined(separator: "\n")
+      button.toolTip = hint
+      button.setAccessibilityLabel("Codex 额度")
+      button.setAccessibilityValue(hint)
+      return
+    }
     let fiveHourStyle = store.menuBarQuotaStyle(for: .fiveHour)
     let sevenDayStyle = store.menuBarQuotaStyle(for: .sevenDay)
     let timeMode = store.menuBarTimeDisplayMode

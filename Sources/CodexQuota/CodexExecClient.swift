@@ -155,7 +155,7 @@ final class CodexExecClient: CodexGreetingExecuting {
 
     // Capability checks are read-only: any failure here is known to precede submission.
     do {
-      let help = try run(
+      let help = try QuotaCommandRunner.run(
         executable, arguments: ["exec", "--help"], environment: environment,
         timeout: 12, cancellation: cancellation)
       guard help.status == 0, !help.timedOut, !cancellation.isCancelled,
@@ -171,7 +171,7 @@ final class CodexExecClient: CodexGreetingExecuting {
         isUncertain: false, isRetryable: false)
     }
 
-    let result = try run(
+    let result = try QuotaCommandRunner.run(
       executable,
       arguments: [
         "exec", "--ephemeral", "--ignore-user-config", "--json", "--skip-git-repo-check",
@@ -242,9 +242,13 @@ final class CodexExecClient: CodexGreetingExecuting {
       durationSeconds: result.durationSeconds, usage: usage)
   }
 
-  /// Runs without shell interpolation; private temporary output files avoid pipe deadlocks.
-  /// The defer is registered before launch and faithfully logs arguments, output and failures.
-  private func run(
+}
+
+/// 为员工额度查询和个人问候共用有超时限制的本地执行器，分开捕获 JSON 输出和诊断。
+enum QuotaCommandRunner {
+  /// 直接启动 executable，按原始顺序传入 arguments 和独立的 environment。
+  /// timeout 为最长等待秒数，cancellation 可在应用退出时终止本次子进程。启动前注册完整日志。
+  static func run(
     _ executable: String, arguments: [String], environment: [String: String],
     timeout: TimeInterval, cancellation: CodexExecutionCancellation
   ) throws -> CodexCommandResult {
@@ -326,7 +330,8 @@ final class CodexExecClient: CodexGreetingExecuting {
       if !launched {
         if let failure = error as? CodexExecutionFailure { throw failure }
         throw CodexExecutionFailure(
-          message: "无法启动 Codex 后台执行进程", isUncertain: false, isRetryable: true)
+          message: "无法启动 \(URL(fileURLWithPath: executable).lastPathComponent) 后台进程",
+          isUncertain: false, isRetryable: true)
       }
       throw error
     }
@@ -334,7 +339,7 @@ final class CodexExecClient: CodexGreetingExecuting {
 }
 
 /// Raw local command outcome; even a zero exit code must still satisfy model-completion parsing.
-private struct CodexCommandResult {
+struct CodexCommandResult {
   /// Nil means bounded termination could not confirm that the subprocess exited.
   let status: Int32?
   /// Unmodified JSONL output, also logged alongside stderr by the runner's defer.

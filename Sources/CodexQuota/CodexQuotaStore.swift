@@ -2,6 +2,40 @@ import Foundation
 
 /// Coordinates independent lightweight quota and low-frequency reset-credit refresh loops.
 final class CodexQuotaStore {
+  /// 观察本机 Codex 配置和会话活动，用于菜单栏展示和个人自动问候。
+  let provider = CodexProviderCoordinator()
+  /// 独立的公司额度查询，个人登录失败时仍可继续执行。
+  private let planService = AgentPlanService()
+  /// 让三次员工版查询在同一后台队列中顺序完成。
+  private let planQueue = DispatchQueue(label: "com.local.CodexQuota.plan", qos: .utility)
+  /// 公司额度刷新不受个人订阅定时器影响。
+  private var planTimer: Timer?
+  /// 定时、手动和唤醒刷新共享同一个请求标记。
+  private var planLoading = false
+  /// 公司当前月度基础额度及可选加量包。
+  private(set) var planBalance: AgentPlanBalance?
+  /// 公司最近七个北京时间自然日的用量。
+  private(set) var planTrend: AgentPlanTrend?
+  /// 仅在公司额度区域展示的查询错误。
+  private(set) var planError: String?
+  /// 只更新设置中的联动提示，保留输入中的窗口数字。
+  var onProviderChange: (() -> Void)?
+  /// 公司额度始终显示美元和百分比。沿用旧偏好，把原来单独显示的单位放在上行，默认美元在上。
+  var planPercentFirst: Bool {
+    get { UserDefaults.standard.bool(forKey: "agentPlan.percent") }
+    set {
+      UserDefaults.standard.set(newValue, forKey: "agentPlan.percent")
+      onChange?()
+    }
+  }
+  /// 员工版查询间隔，初始为一分钟。
+  var planInterval: Int {
+    get { Self.clampInterval(UserDefaults.standard.object(forKey: "agentPlan.interval") as? Int ?? 60) }
+    set {
+      UserDefaults.standard.set(Self.clampInterval(newValue), forKey: "agentPlan.interval")
+      schedulePlanTimer()
+    }
+  }
   /// Persisted key for the user-selected HTTPS refresh interval.
   private static let refreshIntervalKey = "quotaRefreshIntervalSeconds"
 
@@ -146,7 +180,12 @@ final class CodexQuotaStore {
   var canSendResetGreetingTest: Bool { greetingCoordinator.canSendTest }
 
   /// User-facing background state, measured usage and the most recent confirmed model response.
-  var resetGreetingStatus: String { greetingCoordinator.statusText }
+  var resetGreetingStatus: String {
+    if resetGreetingsEnabled && !provider.allowsGreetings {
+      return "个人自动问候已暂停，切回个人额度后恢复"
+    }
+    return greetingCoordinator.statusText
+  }
 
   /// Indicates whether a manual or automatic CLI submission is executing.
   var isSendingGreeting: Bool { greetingCoordinator.isSending }
@@ -159,7 +198,7 @@ final class CodexQuotaStore {
 
   /// Indicates whether either independent refresh path is currently active.
   var isRefreshing: Bool {
-    usageRefreshInFlight || creditsRefreshInFlight
+    usageRefreshInFlight || creditsRefreshInFlight || planLoading
   }
 
   /// Current persisted HTTPS refresh interval expressed in whole seconds.
@@ -226,6 +265,11 @@ final class CodexQuotaStore {
 
   /// Creates the store and forwards asynchronous permission changes to shared UI rendering.
   init() {
+    provider.onChange = { [weak self] in
+      self?.onChange?()
+      self?.onProviderChange?()
+      self?.onGreetingChange?()
+    }
     notificationCoordinator.onAuthorizationStatusChange = { [weak self] in
       self?.onChange?()
       self?.onNotificationChange?()
@@ -257,6 +301,8 @@ final class CodexQuotaStore {
       return
     }
     hasStarted = true
+    provider.start()
+    schedulePlanTimer()
     notificationCoordinator.start()
     if creditNotificationCoordinator.isEnabled {
       notificationCoordinator.ensureAuthorization { _ in }
@@ -268,8 +314,35 @@ final class CodexQuotaStore {
 
   /// Refreshes quota and reset-credit data while each path independently deduplicates work.
   func refreshAll() {
+    refreshPlan()
     refreshUsage()
     refreshCredits()
+  }
+
+  /// 按用户选择的秒数安排公司额度查询，重设间隔时移除旧计时器。
+  private func schedulePlanTimer() {
+    planTimer?.invalidate()
+    planTimer = Timer.scheduledTimer(withTimeInterval: TimeInterval(planInterval), repeats: true) {
+      [weak self] _ in self?.refreshPlan()
+    }
+    planTimer?.tolerance = 2
+  }
+
+  /// 同一席位沿用最近成功的余额和日统计，单侧失败不会清空另一侧数据。
+  private func refreshPlan() {
+    guard !isShuttingDown, !planLoading else { return }
+    planLoading = true
+    onChange?()
+    let service = planService
+    planQueue.async { [weak self] in
+      let result = service.fetch()
+      DispatchQueue.main.async {
+        guard let self, !self.isShuttingDown else { return }
+        (self.planBalance, self.planTrend, self.planError) = result
+        self.planLoading = false
+        self.onChange?()
+      }
+    }
   }
 
   /// 打开弹窗前核对本机登录身份，切换账号后立即显示对应历史，无需额外发起额度请求。
@@ -437,6 +510,8 @@ final class CodexQuotaStore {
   /// Stops both refresh loops and automatic workers, retaining all ambiguous request identities.
   func shutdown() {
     isShuttingDown = true
+    provider.stop()
+    planTimer?.invalidate()
     usageTimer?.invalidate()
     creditsTimer?.invalidate()
     dailyQuotaUsageHistory.flush()
@@ -483,7 +558,8 @@ final class CodexQuotaStore {
             snapshot: snapshot,
             accountID: auth.accountID
           )
-          self.greetingCoordinator.observe(snapshot: snapshot, auth: auth)
+          self.greetingCoordinator.observe(
+            snapshot: snapshot, auth: auth, allowAutomatic: self.provider.allowsGreetings)
           self.quotaSnapshot = snapshot
           self.quotaError = nil
         case .failure(let error):

@@ -1,0 +1,96 @@
+import AppKit
+
+/// 个人额度下方的公司套餐区，沿用原生弹窗布局和七日趋势组件。
+final class AgentPlanView: NSStackView {
+  /// 今日总额包含加量包。
+  private let today = NSTextField(labelWithString: "")
+  /// 明细按北京时间分桶。
+  private let chart = DailyQuotaUsageChartView()
+  /// 区间累计使用接口返回合计。
+  private let total = NSTextField(labelWithString: "")
+  /// 展示月度基础余额与百分比。
+  private let remaining = NSTextField(labelWithString: "")
+  /// 以剩余比例绘制，和个人额度进度方向保持一致。
+  private let progress = QuotaProgressView()
+  /// 展示已用额度和当月实际发放额度。
+  private let used = NSTextField(labelWithString: "")
+  /// 展示下次重置的绝对时间与倒计时。
+  private let countdown = NSTextField(labelWithString: "")
+  /// 有加量包时单独列出剩余额度。
+  private let booster = NSTextField(labelWithString: "")
+  /// 区分余额更新时间、统计延迟和查询错误。
+  private let status = NSTextField(wrappingLabelWithString: "")
+  /// 倒计时每秒更新，无需重复调用员工版命令。
+  private var reset: Date?
+
+  /// frame 是初始边界，最终高度按数据和父弹窗宽度自动计算。
+  override init(frame: NSRect) {
+    super.init(frame: frame)
+    orientation = .vertical
+    alignment = .leading
+    spacing = 6
+    let title = NSTextField(labelWithString: "Agent Plan · 公司")
+    let zone = NSTextField(labelWithString: "北京时间 · USD")
+    let base = NSTextField(labelWithString: "本月基础额度")
+    for label in [title, today, base, remaining] {
+      label.font = .monospacedDigitSystemFont(ofSize: 13, weight: .semibold)
+      label.textColor = QuotaPopoverColors.primaryText
+    }
+    title.font = .systemFont(ofSize: 14, weight: .semibold)
+    today.textColor = QuotaPopoverColors.accentText
+    for label in [total, zone, used, countdown, booster, status] {
+      label.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+      label.textColor = QuotaPopoverColors.secondaryText
+    }
+    let header = NSStackView(views: [title, NSView(), today])
+    let footer = NSStackView(views: [zone, NSView(), total])
+    let amount = NSStackView(views: [base, NSView(), remaining])
+    for row in [header, footer, amount] { row.alignment = .firstBaseline }
+    for item: NSView in [header, chart, footer, amount, progress, used, countdown, booster, status] {
+      addArrangedSubview(item)
+      item.widthAnchor.constraint(equalTo: widthAnchor).isActive = true
+    }
+    setCustomSpacing(12, after: footer)
+    chart.heightAnchor.constraint(equalToConstant: 105).isActive = true
+    progress.heightAnchor.constraint(equalToConstant: 6).isActive = true
+  }
+
+  /// 该视图完全使用代码创建，不能从归档恢复。
+  required init?(coder: NSCoder) { fatalError("不支持归档初始化") }
+
+  /// 从 store 读取独立的余额、趋势和错误状态，查询失败时保留最近成功的数字。
+  func update(_ store: CodexQuotaStore) {
+    let balance = store.planBalance
+    let trend = store.planTrend
+    let money = AgentPlanBalance.dollars
+    let sameDay = trend?.days.last.map {
+      var calendar = Calendar(identifier: .gregorian)
+      calendar.timeZone = TimeZone(identifier: "Asia/Shanghai")!
+      return calendar.isDateInToday($0.date)
+    } ?? false
+    today.stringValue = sameDay ? trend?.days.last?.amount.map { "今日已用 \(money($0)) USD" }
+      ?? "今日暂无数据" : "今日暂无数据"
+    chart.isHidden = trend == nil
+    chart.update(days: trend?.days ?? [], dollars: true)
+    total.stringValue = trend.map { "近 7 天合计 \(money($0.total)) USD" } ?? "尚无用量数据"
+    remaining.stringValue = balance.map { "剩余 \(money($0.remaining)) USD · \($0.title(percent: true))" } ?? "—"
+    progress.update(remainingPercent: balance?.window.remainingPercent ?? 0, color: .systemIndigo)
+    used.stringValue = balance.map { "已用 \(money($0.used)) / \(money($0.total)) USD" } ?? ""
+    used.isHidden = balance == nil
+    booster.isHidden = balance?.booster == nil
+    booster.stringValue = balance?.booster.map { "加量包剩余 \(money($0)) USD · 紫色为加量包消耗" } ?? ""
+    reset = balance?.reset
+    countdown.isHidden = reset == nil
+    updateCountdown()
+    status.textColor = store.planError == nil ? QuotaPopoverColors.secondaryText : .systemOrange
+    let label = DisplayFormatter.freshness(balance?.fetchedAt)
+    status.stringValue = [label, store.planError ?? (trend?.partial == true ? "今日仍在统计" : nil)]
+      .compactMap { $0 }.joined(separator: " · ")
+  }
+
+  /// 单独刷新公司套餐倒计时，跨月后等待服务端的新余额。
+  func updateCountdown() {
+    guard let reset else { return }
+    countdown.stringValue = "\(DisplayFormatter.exact(reset)) 重置 · \(DisplayFormatter.resetCountdown(until: reset))"
+  }
+}
