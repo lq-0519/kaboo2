@@ -64,6 +64,11 @@ final class CodexProviderCoordinator {
 
   /// 没有打开会话时跟随默认提供方，有任务时优先反映任务绑定的提供方。
   var showsPlan: Bool { activity.plan || (!activity.personal && config?.isPlan == true) }
+  /// 只运行一种聊天时将对应的额度放在弹窗最上方。两边同时运行或都空闲时跟随默认提供方。
+  var planFirstInPopover: Bool {
+    if activity.plan == activity.personal { return config?.isPlan == true }
+    return activity.plan
+  }
   /// 公司模式和配置尚未确认时均不提交个人自动问候。
   var allowsGreetings: Bool {
     config?.isSupported == true && config?.isPlan == false && !activity.plan

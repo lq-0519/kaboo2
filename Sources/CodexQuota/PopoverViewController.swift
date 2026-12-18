@@ -5,10 +5,19 @@ final class PopoverViewController: NSViewController {
   /// Shared store supplying live snapshots and accepting refresh settings.
   private let store: CodexQuotaStore
 
-  /// 在弹窗首屏展示今天和最近七个本地自然日观察到的七天额度消耗。
+  /// 按顺序容纳标题、两套额度和更新时间。切换提供方时仅移动额度区和中间的分隔线。
+  private let contentStack = NSStackView()
+
+  /// 把个人用量、套餐、额度和重置卡放在同一组，切换顺序时整组移动。
+  private let personalSection = NSStackView()
+
+  /// 两套额度之间的系统细线，宽度与滚动文档一致，左右不留空白。
+  private lazy var accountDivider = divider()
+
+  /// 在个人额度区展示今天和最近七个本地自然日观察到的七天额度消耗。
   private let dailyQuotaUsageView = DailyQuotaUsageView()
 
-  /// 公司额度始终位于个人重置卡下方，两套数据互不遮挡。
+  /// 公司额度区包含七日用量和当月余额，切换顺序时复用已有图表。
   private let planView = AgentPlanView(frame: .zero)
   /// 状态显示实际运行中的提供方，空闲时标注全局默认值。
   private let routeLabel = NSTextField(labelWithString: "")
@@ -177,43 +186,33 @@ final class PopoverViewController: NSViewController {
     freshnessLabel.textColor = QuotaPopoverColors.secondaryText
     freshnessLabel.lineBreakMode = .byTruncatingTail
 
-    let headerDivider = divider()
-    let dailyUsageDivider = divider()
-    let fiveHourDivider = divider()
-    let quotaDivider = divider()
-    let footerDivider = divider()
-    let planDivider = divider(betweenAccounts: true)
-    // 栈内只为粗分隔线预留高度，实际色条放在滚动文档上，避开正文两侧的缩进。
-    let planDividerSlot = NSView()
-    let contentStack = NSStackView()
-    for arrangedView in [
-      header,
-      routeNotice,
-      headerDivider,
-      dailyQuotaUsageView,
-      dailyUsageDivider,
-      planSummaryView,
-      fiveHourView,
-      fiveHourDivider,
-      sevenDayView,
-      quotaErrorLabel,
-      quotaDivider,
-      creditsHeader,
-      creditsStack,
-      planDividerSlot,
-      planView,
-      footerDivider,
-      freshnessLabel,
+    personalSection.orientation = .vertical
+    personalSection.alignment = .leading
+    personalSection.spacing = 12
+    personalSection.detachesHiddenViews = true
+    for row in [
+      dailyQuotaUsageView, divider(), planSummaryView, fiveHourView, divider(),
+      sevenDayView, quotaErrorLabel, divider(), creditsHeader, creditsStack,
     ] {
-      contentStack.addArrangedSubview(arrangedView)
+      personalSection.addArrangedSubview(row)
+      row.widthAnchor.constraint(equalTo: personalSection.widthAnchor).isActive = true
     }
+
     contentStack.orientation = .vertical
-    contentStack.alignment = .leading
+    contentStack.alignment = .centerX
     contentStack.spacing = 12
     contentStack.detachesHiddenViews = true
     contentStack.translatesAutoresizingMaskIntoConstraints = false
+    for row in [
+      header, routeNotice, divider(), personalSection, accountDivider, planView,
+      divider(), freshnessLabel,
+    ] {
+      contentStack.addArrangedSubview(row)
+      // 正文和组内细线两侧各留 18 点，只有分隔两套额度的细线延伸到弹窗边缘。
+      let inset: CGFloat = row === accountDivider ? 0 : 18
+      row.widthAnchor.constraint(equalTo: contentStack.widthAnchor, constant: -2 * inset).isActive = true
+    }
     document.addSubview(contentStack)
-    document.addSubview(planDivider)
 
     NSLayoutConstraint.activate([
       scrollView.topAnchor.constraint(equalTo: view.topAnchor),
@@ -222,31 +221,21 @@ final class PopoverViewController: NSViewController {
       scrollView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
       document.widthAnchor.constraint(equalTo: scrollView.contentView.widthAnchor),
       contentStack.topAnchor.constraint(equalTo: document.topAnchor, constant: 16),
-      contentStack.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: 18),
-      contentStack.trailingAnchor.constraint(equalTo: document.trailingAnchor, constant: -18),
+      contentStack.leadingAnchor.constraint(equalTo: document.leadingAnchor),
+      contentStack.trailingAnchor.constraint(equalTo: document.trailingAnchor),
       contentStack.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -16),
-      header.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
-      routeNotice.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
-      planDividerSlot.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
-      planDividerSlot.heightAnchor.constraint(equalTo: planDivider.heightAnchor),
-      planDivider.topAnchor.constraint(equalTo: planDividerSlot.topAnchor),
-      planDivider.leadingAnchor.constraint(equalTo: document.leadingAnchor),
-      planDivider.trailingAnchor.constraint(equalTo: document.trailingAnchor),
-      planView.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
-      dailyQuotaUsageView.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
-      planSummaryView.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
-      fiveHourView.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
-      sevenDayView.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
-      quotaErrorLabel.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
-      creditsHeader.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
-      creditsStack.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
-      freshnessLabel.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
-      headerDivider.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
-      dailyUsageDivider.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
-      fiveHourDivider.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
-      quotaDivider.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
-      footerDivider.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
     ])
+  }
+
+  /// 根据 planFirst 调整两套额度的先后顺序，传入 true 时公司在前，传入 false 时个人在前。
+  /// 只在顺序改变时移动已有视图，分隔线始终留在两组之间，标题和页脚的位置不变。
+  private func updateAccountOrder(planFirst: Bool) {
+    let first = planFirst ? planView : personalSection
+    let rows = contentStack.arrangedSubviews
+    guard let start = rows.firstIndex(where: { $0 === personalSection || $0 === planView }),
+      rows[start] !== first else { return }
+    contentStack.insertArrangedSubview(first, at: start)
+    contentStack.insertArrangedSubview(accountDivider, at: start + 1)
   }
 
   /// 面板每次移到前台后检查重置卡是否过期，并启动本次展示的倒计时。
@@ -286,6 +275,7 @@ final class PopoverViewController: NSViewController {
     routeLabel.toolTip = provider.summary
     routeNotice.stringValue = provider.message
     routeNotice.isHidden = provider.message.isEmpty
+    updateAccountOrder(planFirst: provider.planFirstInPopover)
     planView.update(store)
     dailyQuotaUsageView.update(days: store.recentDailyQuotaUsage())
     let snapshot = store.quotaSnapshot
@@ -332,20 +322,12 @@ final class PopoverViewController: NSViewController {
     return button
   }
 
-  /// betweenAccounts 只在个人与公司额度之间启用，使用实心色条加粗分界，其他分隔线沿用系统样式。
-  private func divider(betweenAccounts: Bool = false) -> NSBox {
+  /// 所有分隔线统一使用 1 点高的系统细线，宽度由所在的布局决定。
+  private func divider() -> NSBox {
     let box = NSBox()
-    if betweenAccounts {
-      box.boxType = .custom
-      box.titlePosition = .noTitle
-      box.borderWidth = 0
-      box.fillColor = QuotaPopoverColors.secondaryText.withAlphaComponent(0.50)
-      box.cornerRadius = 0
-    } else {
-      box.boxType = .separator
-    }
+    box.boxType = .separator
     box.translatesAutoresizingMaskIntoConstraints = false
-    box.heightAnchor.constraint(equalToConstant: betweenAccounts ? 3 : 1).isActive = true
+    box.heightAnchor.constraint(equalToConstant: 1).isActive = true
     return box
   }
 

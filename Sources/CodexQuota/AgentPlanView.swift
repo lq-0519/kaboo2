@@ -1,6 +1,6 @@
 import AppKit
 
-/// 个人额度下方的公司套餐区，沿用原生弹窗布局和七日趋势组件。
+/// 公司套餐区，展示七日用量和本月余额，位置由弹窗按当前提供方决定。
 final class AgentPlanView: NSStackView {
   /// 今日总额包含加量包。
   private let today = NSTextField(labelWithString: "")
