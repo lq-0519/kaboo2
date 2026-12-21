@@ -259,16 +259,15 @@ final class QuotaUsageChartView: NSView {
     hoveredIndex = usage.indices.contains(index) ? index : nil
   }
 
-  /// 根据当前柱位生成两位小时和 USD 总额，未返回用量时仅在悬停读数中显示 0 USD。
+  /// 根据当前柱位生成 USD 金额，小时由横轴标注，未返回用量时显示 0 USD。
   private func publishHourHover() {
     guard let hoveredIndex, usage.indices.contains(hoveredIndex) else {
       onHourHoverChange?(nil)
       return
     }
-    let column = usage[hoveredIndex]
-    let amount = column.amount ?? 0
+    let amount = usage[hoveredIndex].amount ?? 0
     let displayAmount = amount == 0 ? "0" : AgentPlanBalance.dollars(amount)
-    onHourHoverChange?("\(hourLabel(for: column.date)) · \(displayAmount) USD")
+    onHourHoverChange?("\(displayAmount) USD")
   }
 
   /// 系统切换外观时刷新自绘内容，让网格、柱和文字使用新外观下的语义颜色。
