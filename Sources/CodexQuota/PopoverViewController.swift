@@ -14,6 +14,12 @@ final class PopoverViewController: NSViewController {
   /// 两套额度之间的系统细线，宽度与滚动文档一致，左右不留空白。
   private lazy var accountDivider = divider()
 
+  /// 分隔个人额度更新时间与正文，仅在个人额度可见时显示。
+  private lazy var freshnessDivider = divider()
+
+  /// 两套额度都隐藏时提示去设置开启，仍可使用标题栏里的设置按钮。
+  private let emptyStateLabel = NSTextField(labelWithString: "未选择显示额度，可在设置中开启。")
+
   /// 在个人额度区展示今天和最近七个本地自然日观察到的七天额度消耗。
   private let dailyQuotaUsageView = DailyQuotaUsageView()
 
@@ -54,7 +60,7 @@ final class PopoverViewController: NSViewController {
   /// Active credit cards retained for local one-second countdown ticks.
   private var creditRows: [ResetCreditRowView] = []
 
-  /// Footer freshness summary for both independent data paths.
+  /// 个人额度和重置卡的更新时间，公司额度区独立展示自己的更新时间。
   private let freshnessLabel = NSTextField(labelWithString: "")
 
   /// Header activity indicator reflecting either refresh path.
@@ -185,6 +191,8 @@ final class PopoverViewController: NSViewController {
     freshnessLabel.font = .monospacedDigitSystemFont(ofSize: 10, weight: .regular)
     freshnessLabel.textColor = QuotaPopoverColors.secondaryText
     freshnessLabel.lineBreakMode = .byTruncatingTail
+    emptyStateLabel.font = .systemFont(ofSize: 12)
+    emptyStateLabel.textColor = QuotaPopoverColors.secondaryText
 
     personalSection.orientation = .vertical
     personalSection.alignment = .leading
@@ -205,7 +213,7 @@ final class PopoverViewController: NSViewController {
     contentStack.translatesAutoresizingMaskIntoConstraints = false
     for row in [
       header, routeNotice, divider(), personalSection, accountDivider, planView,
-      divider(), freshnessLabel,
+      emptyStateLabel, freshnessDivider, freshnessLabel,
     ] {
       contentStack.addArrangedSubview(row)
       // 正文和组内细线两侧各留 18 点，只有分隔两套额度的细线延伸到弹窗边缘。
@@ -275,7 +283,17 @@ final class PopoverViewController: NSViewController {
     routeLabel.toolTip = provider.summary
     routeNotice.stringValue = provider.message
     routeNotice.isHidden = provider.message.isEmpty
-    updateAccountOrder(planFirst: provider.planFirstInPopover)
+    let showsPersonal = store.showsPersonalQuotaInPopover
+    let showsAgentPlan = store.showsAgentPlanInPopover
+    personalSection.isHidden = !showsPersonal
+    planView.isHidden = !showsAgentPlan
+    accountDivider.isHidden = !(showsPersonal && showsAgentPlan)
+    freshnessDivider.isHidden = !showsPersonal
+    freshnessLabel.isHidden = !showsPersonal
+    emptyStateLabel.isHidden = showsPersonal || showsAgentPlan
+    if showsPersonal && showsAgentPlan {
+      updateAccountOrder(planFirst: provider.planFirstInPopover)
+    }
     planView.update(store)
     dailyQuotaUsageView.update(days: store.recentDailyQuotaUsage())
     let snapshot = store.quotaSnapshot
@@ -380,7 +398,7 @@ final class PopoverViewController: NSViewController {
   private func updatePreferredContentSize(maximumHeight: CGFloat) {
     view.layoutSubtreeIfNeeded()
     let requiredHeight = ceil(document.frame.height)
-    let boundedHeight = min(maximumHeight, max(260, requiredHeight))
+    let boundedHeight = min(maximumHeight, max(1, requiredHeight))
     let size = NSSize(width: 380, height: boundedHeight)
     if preferredContentSize != size {
       preferredContentSize = size

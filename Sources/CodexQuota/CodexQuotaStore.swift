@@ -44,6 +44,25 @@ final class CodexQuotaStore {
       schedulePlanTimer()
     }
   }
+
+  /// 是否在弹窗展示个人额度、用量趋势和重置卡。未保存时默认开启，修改后只重绘界面。
+  var showsPersonalQuotaInPopover: Bool {
+    get { UserDefaults.standard.object(forKey: "popover.showPersonalQuota") as? Bool ?? true }
+    set {
+      UserDefaults.standard.set(newValue, forKey: "popover.showPersonalQuota")
+      onChange?()
+    }
+  }
+
+  /// 是否在弹窗展示公司 Agent Plan。未保存时默认开启，修改后不改变菜单栏或查询周期。
+  var showsAgentPlanInPopover: Bool {
+    get { UserDefaults.standard.object(forKey: "popover.showAgentPlan") as? Bool ?? true }
+    set {
+      UserDefaults.standard.set(newValue, forKey: "popover.showAgentPlan")
+      onChange?()
+    }
+  }
+
   /// Persisted key for the user-selected HTTPS refresh interval.
   private static let refreshIntervalKey = "quotaRefreshIntervalSeconds"
 

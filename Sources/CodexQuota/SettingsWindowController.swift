@@ -229,6 +229,12 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate, NSToo
   /// Switch controlling quota-driven colors for menu-bar text and the pie chart.
   private let menuBarColorSwitch = NSSwitch()
 
+  /// 控制弹窗是否展示个人额度、用量趋势和重置卡，不改变菜单栏。
+  private let personalQuotaPopoverSwitch = NSSwitch()
+
+  /// 控制弹窗是否展示公司 Agent Plan，独立于个人额度开关。
+  private let agentPlanPopoverSwitch = NSSwitch()
+
   /// Selects countdown or the next reset time for both menu-bar quota columns, saving immediately.
   private let menuBarTimePopup = NSPopUpButton()
 
@@ -404,6 +410,13 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate, NSToo
     menuBarColorSwitch.target = self
     menuBarColorSwitch.action = #selector(menuBarColorSwitchChanged)
 
+    personalQuotaPopoverSwitch.target = self
+    personalQuotaPopoverSwitch.action = #selector(personalQuotaPopoverSwitchChanged)
+    personalQuotaPopoverSwitch.setAccessibilityLabel("在弹窗展示个人额度")
+    agentPlanPopoverSwitch.target = self
+    agentPlanPopoverSwitch.action = #selector(agentPlanPopoverSwitchChanged)
+    agentPlanPopoverSwitch.setAccessibilityLabel("在弹窗展示公司 Agent Plan")
+
     for mode in MenuBarTimeDisplayMode.allCases {
       menuBarTimePopup.addItem(withTitle: mode.displayName)
       menuBarTimePopup.lastItem?.representedObject = mode.rawValue
@@ -512,6 +525,10 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate, NSToo
       [settingLabel("菜单栏时间"), trailingControls([menuBarTimePopup])],
       [settingLabel("菜单栏额度颜色"), trailingControls([menuBarColorSwitch])],
     ])
+    let popoverGrid = settingsGrid(rows: [
+      [settingLabel("个人额度"), trailingControls([personalQuotaPopoverSwitch])],
+      [settingLabel("公司 Agent Plan"), trailingControls([agentPlanPopoverSwitch])],
+    ])
     let refreshGrid = settingsGrid(
       rows: [
         [
@@ -584,6 +601,7 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate, NSToo
     tabs.tabViewBorderType = .none
     tabs.drawsBackground = false
     addPage("通用", symbol: "gearshape", sections: [
+      section("弹窗内容", rows: [popoverGrid]),
       section("启动与通知", rows: [generalGrid]),
       section("数据刷新", rows: [refreshGrid]),
       section("Codex 连接", action: transportReloadButton, rows: [
@@ -874,6 +892,8 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate, NSToo
 
   /// Synchronizes every control from persisted values and current macOS service state.
   private func render() {
+    personalQuotaPopoverSwitch.state = store.showsPersonalQuotaInPopover ? .on : .off
+    agentPlanPopoverSwitch.state = store.showsAgentPlanInPopover ? .on : .off
     planDisplayMode.selectItem(at: store.planShowsTodayUsage ? 1 : 0)
     planOrder.selectItem(at: store.planPercentFirst ? 1 : 0)
     if planSeconds.currentEditor() == nil { planSeconds.integerValue = store.planInterval }
@@ -1521,6 +1541,16 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate, NSToo
   /// Applies the menu-bar quota color preference immediately without restarting the app.
   @objc private func menuBarColorSwitchChanged() {
     store.setMenuBarDynamicColorsEnabled(menuBarColorSwitch.state == .on)
+  }
+
+  /// 保存个人额度开关的当前状态；打开弹窗时使用新值，不改变公司额度的设置。
+  @objc private func personalQuotaPopoverSwitchChanged() {
+    store.showsPersonalQuotaInPopover = personalQuotaPopoverSwitch.state == .on
+  }
+
+  /// 保存公司 Agent Plan 开关的当前状态；打开弹窗时使用新值，不改变个人额度的设置。
+  @objc private func agentPlanPopoverSwitchChanged() {
+    store.showsAgentPlanInPopover = agentPlanPopoverSwitch.state == .on
   }
 
   /// Applies and persists the selected secondary-row time format for both quota columns immediately.
