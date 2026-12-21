@@ -130,7 +130,7 @@ final class AgentPlanService {
     return result
   }
 
-  /// 用本人席位 seat 查询含今天的七天趋势；仅在明细与汇总对齐时将省略的零消费日补零。
+  /// 用本人席位 seat 查询含今天的七天趋势。日明细和趋势合计一致时补零；旧响应没有趋势合计时再用区间汇总校验。
   private func readTrend(seat: String) throws -> AgentPlanTrend {
     let calendar = AgentPlanTrend.calendar
     let today = calendar.startOfDay(for: Date())
@@ -159,7 +159,8 @@ final class AgentPlanService {
         date: date, amount: amount, booster: number(item["booster_package_amount"]) ?? 0)
     }
     let sum = values.values.reduce(0.0) { $0 + ($1.amount ?? 0) }
-    let consistent = abs(sum - total) < 0.00001
+    let trendTotal = number(data["trend_total_amount"]) ?? total
+    let consistent = abs(sum - trendTotal) < 0.00001
     let partial = data["partial"] as? Bool == true || !consistent
     let days = dates.map { date in
       values[date] ?? UsageColumn(date: date, amount: consistent && (!partial || date < today) ? 0 : nil)
