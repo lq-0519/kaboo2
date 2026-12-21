@@ -16,7 +16,7 @@ final class CodexQuotaStore {
   private(set) var planBalance: AgentPlanBalance?
   /// 公司最近七个北京时间自然日的用量。
   private(set) var planTrend: AgentPlanTrend?
-  /// 公司最近一次成功获取的小时用量，弹窗根据当前整点截取最近 24 小时。
+  /// 公司最近一次成功获取的小时用量，弹窗根据当前整点截取最近 12 小时。
   private(set) var planHourlyUsage: AgentPlanHourlyUsage?
   /// 仅在公司额度区域展示的查询错误。
   private(set) var planError: String?

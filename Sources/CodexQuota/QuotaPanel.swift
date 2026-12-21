@@ -38,6 +38,7 @@ final class QuotaPanel: NSPanel {
     isReleasedWhenClosed = false
     isMovable = false
     allowsToolTipsWhenApplicationIsInactive = true
+    acceptsMouseMovedEvents = true
     level = .statusBar
     collectionBehavior = [.transient, .moveToActiveSpace, .fullScreenAuxiliary, .ignoresCycle]
     animationBehavior = .none

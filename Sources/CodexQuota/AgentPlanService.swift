@@ -76,15 +76,18 @@ struct AgentPlanTrend {
 
 /// 保存最近一次成功查询中已返回的小时用量和可确认的零值。
 struct AgentPlanHourlyUsage {
-  /// 以北京时间整点索引，用于查询暂时失败后继续展示仍在最近 24 小时内的数据。
+  /// 查询窗口和图表共用的小时数，包含当前未结束的小时。
+  static let hourCount = 12
+
+  /// 以北京时间整点索引，用于查询暂时失败后继续展示仍在最近 12 小时内的数据。
   let values: [Date: UsageColumn]
 
-  /// 从 now 所在的北京时间整点向前取 23 个整点，并按时间从早到晚排列。
+  /// 取截至 now 所在北京时间整点的最近 12 个整点，并按时间从早到晚排列。
   /// - Parameter now: 查询或展示时刻，决定窗口末尾包含哪个尚未结束的小时。
   static func hourStarts(at now: Date) -> [Date] {
     guard let current = AgentPlanTrend.calendar.dateInterval(of: .hour, for: now)?.start
     else { return [] }
-    return (-23...0).map { current.addingTimeInterval(Double($0) * 3600) }
+    return ((1 - hourCount)...0).map { current.addingTimeInterval(Double($0) * 3600) }
   }
 
   /// 以 now 对齐横轴，缓存中未记录的小时留空，不把新进入窗口的小时当作零用量。
@@ -189,7 +192,7 @@ final class AgentPlanService {
   /// 按小时拉取覆盖展示窗口的自然日，核对趋势合计后仅为已覆盖的缺桶补零。
   /// - Parameters:
   ///   - seat: 本次查询的员工席位 ID，与余额和日用量查询使用同一个席位。
-  ///   - now: 计算最近 24 个小时和北京时间当天的基准时刻。
+  ///   - now: 计算最近 12 个小时和北京时间当天的基准时刻。
   private func readHourlyUsage(seat: String, now: Date) throws -> AgentPlanHourlyUsage {
     let calendar = AgentPlanTrend.calendar
     let hours = AgentPlanHourlyUsage.hourStarts(at: now)

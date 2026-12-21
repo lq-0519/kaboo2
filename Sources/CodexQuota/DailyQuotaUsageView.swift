@@ -103,7 +103,7 @@ final class DailyQuotaUsageView: NSView {
   }
 }
 
-/// 绘制同一纵轴上的日或小时用量，每列使用原生提示和辅助功能标签提供完整数值。
+/// 绘制日或小时用量，按粒度使用原生提示或实时悬停读数，辅助功能始终提供完整数值。
 final class QuotaUsageChartView: NSView {
   /// 决定柱数、单位和时区，个人额度与公司用量的格式互不影响。
   enum Style {
@@ -119,19 +119,31 @@ final class QuotaUsageChartView: NSView {
   private let style: Style
   /// 美元图使用独立刻度，并按颜色区分基础额度和加量包。
   private var dollars: Bool { style != .dailyPercent }
-  /// 小时图使用更密的列，只有部分刻度标注时间，非零金额在悬停时显示。
+  /// 小时图按两位小时标注每列，不在图上常驻任何金额。
   private var hourly: Bool { style == .hourlyDollars }
   /// 公历的星期编号从周日为 1 开始，按编号查表生成两个字的横轴标签。
   private static let weekdayLabels = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"]
 
-  /// 给较大的百分比刻度预留空间，绘图和原生提示热区使用同一列宽。
-  private let axisWidth: CGFloat = 44
+  /// 日图给纵轴刻度预留空间；小时图不显示数值刻度，使用全宽。
+  private var axisWidth: CGFloat { hourly ? 0 : 44 }
 
-  /// 每个日或小时的提示和 VoiceOver 热区，由固定列布局平均分配屏幕宽度。
+  /// 按时段均分图表宽度，提供 VoiceOver 热区以及日图的原生提示。
   private let columns: [NSView]
 
   /// 与每一列对应的用量和时段，由旧到新排列。
   private var usage: [UsageColumn] = []
+
+  /// 小时悬停读数变化时通知标题栏，传入空值表示恢复默认说明。
+  var onHourHoverChange: ((String?) -> Void)?
+
+  /// 记录指针所在的列，跨列时才重绘高亮并更新标题栏。
+  private var hoveredIndex: Int? {
+    didSet {
+      guard hoveredIndex != oldValue else { return }
+      publishHourHover()
+      needsDisplay = true
+    }
+  }
 
   /// 纵轴上限随最高用量变化，百分比最多显示到 100%，美元按四等分对齐到分。
   private var axisMaximum: Double = 5
@@ -144,11 +156,11 @@ final class QuotaUsageChartView: NSView {
     return calendar
   }
 
-  /// 按 style 指定的粒度创建七个或二十四个原生列视图，供鼠标悬停与 VoiceOver 定位。
+  /// 按 style 创建日或小时列，并为小时图注册不抢焦点的鼠标跟踪区域。
   /// - Parameter style: 图表使用的时间粒度、用量单位和统计时区。
   init(style: Style) {
     self.style = style
-    columns = (0..<(style == .hourlyDollars ? 24 : 7)).map { _ in NSView() }
+    columns = (0..<(style == .hourlyDollars ? AgentPlanHourlyUsage.hourCount : 7)).map { _ in NSView() }
     super.init(frame: .zero)
     translatesAutoresizingMaskIntoConstraints = false
 
@@ -171,6 +183,12 @@ final class QuotaUsageChartView: NSView {
       column.heightAnchor.constraint(equalTo: layout.heightAnchor).isActive = true
       column.setAccessibilityRole(.staticText)
     }
+    if hourly {
+      addTrackingArea(NSTrackingArea(
+        rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
+        owner: self, userInfo: nil
+      ))
+    }
   }
 
   /// 图表通过程序化布局构建。
@@ -181,6 +199,9 @@ final class QuotaUsageChartView: NSView {
   /// 取当前图表能容纳的最近时段，重新计算纵轴上限并更新各列的悬停和辅助功能说明。
   /// - Parameter values: 按时段从早到晚排列的用量，空金额的时段保留位置。
   func update(_ values: [UsageColumn]) {
+    if hourly && (window?.isVisible != true || isHiddenOrHasHiddenAncestor) {
+      hoveredIndex = nil
+    }
     let visible = Array(values.suffix(columns.count))
     guard usage != visible else { return }
     usage = visible
@@ -189,11 +210,54 @@ final class QuotaUsageChartView: NSView {
 
     for (index, column) in columns.enumerated() {
       let description = usage.indices.contains(index) ? columnDescription(usage[index]) : nil
-      column.toolTip = description
+      if !hourly { column.toolTip = description }
       column.setAccessibilityElement(description != nil)
       column.setAccessibilityLabel(description)
     }
+    if hourly { publishHourHover() }
     needsDisplay = true
+  }
+
+  /// 指针进入小时图时，无需等待系统提示即可选中所在列。
+  /// - Parameter event: 跟踪区域发出的进入事件，包含窗口内的指针位置。
+  override func mouseEntered(with event: NSEvent) {
+    trackHour(at: event.locationInWindow)
+  }
+
+  /// 指针在小时图内移动时，及时切换高亮和金额。
+  /// - Parameter event: 本次移动事件，包含窗口内的指针位置。
+  override func mouseMoved(with event: NSEvent) {
+    guard hourly else { return super.mouseMoved(with: event) }
+    trackHour(at: event.locationInWindow)
+  }
+
+  /// 指针离开图表时，移除高亮并恢复不显示金额的状态。
+  /// - Parameter event: 跟踪区域发出的离开事件，只用于通知状态变化。
+  override func mouseExited(with event: NSEvent) {
+    hoveredIndex = nil
+  }
+
+  /// 将窗口坐标换算为柱位，零用量和暂无用量的列也可以悬停。
+  /// - Parameter point: 窗口坐标系下的鼠标位置。
+  private func trackHour(at point: NSPoint) {
+    let location = convert(point, from: nil)
+    guard hourly, bounds.width > 0, visibleRect.contains(location) else {
+      hoveredIndex = nil
+      return
+    }
+    let index = Int((location.x - bounds.minX) / bounds.width * CGFloat(columns.count))
+    hoveredIndex = usage.indices.contains(index) ? index : nil
+  }
+
+  /// 根据当前柱位生成两位小时和 USD 总额，未返回数据时使用破折号而不是零。
+  private func publishHourHover() {
+    guard let hoveredIndex, usage.indices.contains(hoveredIndex) else {
+      onHourHoverChange?(nil)
+      return
+    }
+    let column = usage[hoveredIndex]
+    let amount = column.amount.map { "\($0 == 0 ? "0" : AgentPlanBalance.dollars($0)) USD" } ?? "—"
+    onHourHoverChange?("\(hourLabel(for: column.date)) · \(amount)")
   }
 
   /// 系统切换外观时刷新自绘内容，让网格、柱和文字使用新外观下的语义颜色。
@@ -206,13 +270,20 @@ final class QuotaUsageChartView: NSView {
   /// - Parameter dirtyRect: AppKit 本次要求重绘的区域，图表仍使用完整边界计算柱位。
   override func draw(_ dirtyRect: NSRect) {
     super.draw(dirtyRect)
-    let plot = NSRect(x: axisWidth, y: 17, width: bounds.width - axisWidth, height: bounds.height - 36)
+    let plot = NSRect(
+      x: axisWidth, y: 17, width: bounds.width - axisWidth, height: bounds.height - (hourly ? 27 : 36))
     guard plot.width > 0, plot.height > 0 else { return }
+    let width = plot.width / CGFloat(columns.count)
+    if let hoveredIndex {
+      let band = NSRect(
+        x: plot.minX + width * CGFloat(hoveredIndex), y: 0, width: width, height: plot.maxY + 4)
+      QuotaPopoverColors.accentText.withAlphaComponent(0.10).setFill()
+      NSBezierPath(roundedRect: band, xRadius: 4, yRadius: 4).fill()
+    }
 
     let axisFont = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)
     for index in 0...4 {
       let fraction = Double(index) / 4
-      let tick = axisMaximum * fraction
       let y = (plot.minY + plot.height * CGFloat(fraction)).rounded() + 0.5
       let line = NSBezierPath()
       line.move(to: NSPoint(x: plot.minX, y: y))
@@ -220,31 +291,28 @@ final class QuotaUsageChartView: NSView {
       QuotaPopoverColors.border.withAlphaComponent(index == 0 ? 1 : 0.70).setStroke()
       line.lineWidth = 1
       line.stroke()
-      drawText(
-        valueText(tick), font: axisFont, color: QuotaPopoverColors.secondaryText,
-        alignedAt: NSPoint(x: plot.minX - 5, y: y), rightAligned: true
-      )
+      if !hourly {
+        drawText(
+          valueText(axisMaximum * fraction), font: axisFont, color: QuotaPopoverColors.secondaryText,
+          alignedAt: NSPoint(x: plot.minX - 5, y: y), rightAligned: true
+        )
+      }
     }
 
-    let width = plot.width / CGFloat(columns.count)
     let calendar = self.calendar
     for (index, column) in usage.enumerated() {
       let isLatest = index == usage.count - 1
+      let emphasized = isLatest || hoveredIndex == index
       let x = plot.minX + width * (CGFloat(index) + 0.5)
       let font = NSFont.monospacedDigitSystemFont(
-        ofSize: hourly ? 10 : 11, weight: isLatest ? .semibold : .medium)
-      let labelColor = isLatest ? QuotaPopoverColors.accentText : QuotaPopoverColors.secondaryText
-      if hourly {
-        if index.isMultiple(of: 4) {
-          drawText(hourLabel(for: column.date), font: font, color: labelColor, alignedAt: NSPoint(x: x, y: 7))
-        }
-      } else {
-        let weekday = calendar.component(.weekday, from: column.date)
-        drawText(Self.weekdayLabels[weekday - 1], font: font, color: labelColor, alignedAt: NSPoint(x: x, y: 7))
-      }
+        ofSize: hourly ? 10 : 11, weight: emphasized ? .semibold : .medium)
+      let labelColor = emphasized ? QuotaPopoverColors.accentText : QuotaPopoverColors.secondaryText
+      let label = hourly ? hourLabel(for: column.date)
+        : Self.weekdayLabels[calendar.component(.weekday, from: column.date) - 1]
+      drawText(label, font: font, color: labelColor, alignedAt: NSPoint(x: x, y: 7))
 
       guard let value = column.amount else {
-        if dollars {
+        if dollars && !hourly {
           drawText("—", font: font, color: labelColor, alignedAt: NSPoint(x: x, y: plot.minY + 9))
         }
         continue
@@ -255,7 +323,7 @@ final class QuotaUsageChartView: NSView {
         let height = max(2, plot.height * CGFloat(min(value, axisMaximum) / axisMaximum))
         let barWidth = min(22, width * 0.59)
         let bar = NSRect(x: x - barWidth / 2, y: plot.minY, width: barWidth, height: height)
-        let barColor = dollars ? NSColor.systemIndigo.withAlphaComponent(isLatest ? 1 : 0.74)
+        let barColor = dollars ? NSColor.systemIndigo.withAlphaComponent(emphasized ? 1 : 0.74)
           : (isLatest ? QuotaPopoverColors.todayBar : QuotaPopoverColors.historyBar)
         barColor.setFill()
         let corner = min(3, height / 2)
@@ -271,7 +339,7 @@ final class QuotaUsageChartView: NSView {
         }
         barTop = bar.maxY
       }
-      if !hourly || value == 0 {
+      if !hourly {
         let valueColor = isLatest ? QuotaPopoverColors.accentText : QuotaPopoverColors.primaryText
         drawText(
           valueText(value), font: font, color: valueColor,
@@ -290,17 +358,17 @@ final class QuotaUsageChartView: NSView {
     return AgentPlanBalance.dollars(value)
   }
 
-  /// 把小时起点格式化为北京时间整点，用于横轴和悬停提示。
+  /// 把北京时间整点格式化为两位小时，用于横轴和悬停读数。
   /// - Parameter date: 对应某个小时柱的起始时间。
   private func hourLabel(for date: Date) -> String {
-    String(format: "%02d:00", calendar.component(.hour, from: date))
+    String(format: "%02d", calendar.component(.hour, from: date))
   }
 
   /// 生成悬停和 VoiceOver 共用的日期、消费与加量包说明，小时图同时标注整点。
   /// - Parameter column: 当前被解释的时段，包括起点、总用量和加量包用量。
   private func columnDescription(_ column: UsageColumn) -> String {
     let date = calendar.dateComponents([.month, .day], from: column.date)
-    let hour = hourly ? " \(hourLabel(for: column.date))（北京时间）" : ""
+    let hour = hourly ? " \(hourLabel(for: column.date)) 时（北京时间）" : ""
     let dateText = "\(date.month ?? 0)月\(date.day ?? 0)日\(hour)"
     guard let value = column.amount else { return "\(dateText)，暂无数据" }
     if dollars {
