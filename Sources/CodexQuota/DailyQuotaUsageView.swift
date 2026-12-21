@@ -12,7 +12,7 @@ final class DailyQuotaUsageView: NSView {
   private let detailLabel = NSTextField(labelWithString: "按一轮 7 天额度统计")
 
   /// 共享百分比刻度的原生柱状图，每日一列。
-  private let chart = DailyQuotaUsageChartView()
+  private let chart = QuotaUsageChartView(style: .dailyPercent)
 
   /// 保留上次渲染的数据，避免重置卡刷新等无关更新触发图表重绘。
   private var days: [DailyQuotaUsageDay] = []
@@ -92,7 +92,7 @@ final class DailyQuotaUsageView: NSView {
       recentTotalLabel.stringValue = "近 7 天累计约 \(Self.percent(total))"
       detailLabel.stringValue = "按一轮 7 天额度统计"
     }
-    chart.update(days: days.map { UsageColumn(date: $0.date, amount: $0.usedPercent) })
+    chart.update(days.map { UsageColumn(date: $0.date, amount: $0.usedPercent) })
   }
 
   /// 保留一位小数，并把未达到显示精度的正数与真正的零区分开。
@@ -103,35 +103,53 @@ final class DailyQuotaUsageView: NSView {
   }
 }
 
-/// 绘制同一纵轴上的七个日用量柱，每列使用原生提示和辅助功能标签提供完整数值。
-final class DailyQuotaUsageChartView: NSView {
-  /// 美元图按北京时间切日，使用独立刻度，区分基础和加量包消费。
-  private var dollars = false
+/// 绘制同一纵轴上的日或小时用量，每列使用原生提示和辅助功能标签提供完整数值。
+final class QuotaUsageChartView: NSView {
+  /// 决定柱数、单位和时区，个人额度与公司用量的格式互不影响。
+  enum Style {
+    /// 个人额度，按本机自然日显示百分比。
+    case dailyPercent
+    /// 公司用量，按北京时间自然日显示美元。
+    case dailyDollars
+    /// 公司用量，按北京时间整点显示美元。
+    case hourlyDollars
+  }
+
+  /// 初始化时确定图表的粒度和单位，后续刷新只更新数据。
+  private let style: Style
+  /// 美元图使用独立刻度，并按颜色区分基础额度和加量包。
+  private var dollars: Bool { style != .dailyPercent }
+  /// 小时图使用更密的列，只有部分刻度标注时间，非零金额在悬停时显示。
+  private var hourly: Bool { style == .hourlyDollars }
   /// 公历的星期编号从周日为 1 开始，按编号查表生成两个字的横轴标签。
   private static let weekdayLabels = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"]
 
   /// 给较大的百分比刻度预留空间，绘图和原生提示热区使用同一列宽。
   private let axisWidth: CGFloat = 44
 
-  /// 每日一项的提示和 VoiceOver 热区，由固定列布局平均分配屏幕宽度。
-  private let columns = (0..<7).map { _ in NSView() }
+  /// 每个日或小时的提示和 VoiceOver 热区，由固定列布局平均分配屏幕宽度。
+  private let columns: [NSView]
 
-  /// 与每一列对应的用量和日期，由旧到新排列。
-  private var days: [UsageColumn] = []
+  /// 与每一列对应的用量和时段，由旧到新排列。
+  private var usage: [UsageColumn] = []
 
-  /// 纵轴上限为最高日用量加 5 个百分点，最多显示到 100%。暂无记录时以 0% 为基准。
+  /// 纵轴上限随最高用量变化，百分比最多显示到 100%，美元按四等分对齐到分。
   private var axisMaximum: Double = 5
 
-  /// 以本机当前时区换算横轴星期和悬停提示的具体日期。
+  /// 按个人的本机时区或公司的北京时间换算横轴和悬停日期。
   private var calendar: Calendar {
+    if dollars { return AgentPlanTrend.calendar }
     var calendar = Calendar(identifier: .gregorian)
-    calendar.timeZone = dollars ? TimeZone(identifier: "Asia/Shanghai")! : .autoupdatingCurrent
+    calendar.timeZone = .autoupdatingCurrent
     return calendar
   }
 
-  /// 创建没有额外绘制开销的原生列视图，供鼠标悬停与 VoiceOver 定位。
-  override init(frame frameRect: NSRect) {
-    super.init(frame: frameRect)
+  /// 按 style 指定的粒度创建七个或二十四个原生列视图，供鼠标悬停与 VoiceOver 定位。
+  /// - Parameter style: 图表使用的时间粒度、用量单位和统计时区。
+  init(style: Style) {
+    self.style = style
+    columns = (0..<(style == .hourlyDollars ? 24 : 7)).map { _ in NSView() }
+    super.init(frame: .zero)
     translatesAutoresizingMaskIntoConstraints = false
 
     let layout = NSStackView(views: columns)
@@ -160,16 +178,17 @@ final class DailyQuotaUsageChartView: NSView {
     fatalError("init(coder:) is not supported")
   }
 
-  /// 从 days 取最近七列，根据 dollars 选择美元或百分比刻度，同时更新各列的辅助说明。
-  func update(days: [UsageColumn], dollars: Bool = false) {
-    guard self.days != days || self.dollars != dollars else { return }
-    self.dollars = dollars
-    self.days = Array(days.suffix(columns.count))
-    let maximum = self.days.compactMap(\.amount).max() ?? 0
+  /// 取当前图表能容纳的最近时段，重新计算纵轴上限并更新各列的悬停和辅助功能说明。
+  /// - Parameter values: 按时段从早到晚排列的用量，空金额的时段保留位置。
+  func update(_ values: [UsageColumn]) {
+    let visible = Array(values.suffix(columns.count))
+    guard usage != visible else { return }
+    usage = visible
+    let maximum = usage.compactMap(\.amount).max() ?? 0
     axisMaximum = dollars ? max(0.04, ceil(maximum * 25) / 25) : min(100, maximum + 5)
 
     for (index, column) in columns.enumerated() {
-      let description = self.days.indices.contains(index) ? dayDescription(at: index) : nil
+      let description = usage.indices.contains(index) ? columnDescription(usage[index]) : nil
       column.toolTip = description
       column.setAccessibilityElement(description != nil)
       column.setAccessibilityLabel(description)
@@ -183,8 +202,8 @@ final class DailyQuotaUsageChartView: NSView {
     needsDisplay = true
   }
 
-  /// 绘制共用百分比刻度、每天的柱和值。刻度和日期保持清晰，今日使用强调色。
-  /// 历史柱统一着色，缺失列留空，零用量仅在基线上方显示数值。
+  /// 绘制按粒度标注的横轴、共用纵轴和用量柱，最新时段使用强调色。
+  /// - Parameter dirtyRect: AppKit 本次要求重绘的区域，图表仍使用完整边界计算柱位。
   override func draw(_ dirtyRect: NSRect) {
     super.draw(dirtyRect)
     let plot = NSRect(x: axisWidth, y: 17, width: bounds.width - axisWidth, height: bounds.height - 36)
@@ -209,18 +228,24 @@ final class DailyQuotaUsageChartView: NSView {
 
     let width = plot.width / CGFloat(columns.count)
     let calendar = self.calendar
-    for (index, day) in days.enumerated() {
-      let isToday = index == days.count - 1
+    for (index, column) in usage.enumerated() {
+      let isLatest = index == usage.count - 1
       let x = plot.minX + width * (CGFloat(index) + 0.5)
-      let weekday = calendar.component(.weekday, from: day.date)
-      let weekdayText = Self.weekdayLabels[weekday - 1]
-      let font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: isToday ? .semibold : .medium)
-      let weekdayColor = isToday ? QuotaPopoverColors.accentText : QuotaPopoverColors.secondaryText
-      drawText(weekdayText, font: font, color: weekdayColor, alignedAt: NSPoint(x: x, y: 7))
+      let font = NSFont.monospacedDigitSystemFont(
+        ofSize: hourly ? 10 : 11, weight: isLatest ? .semibold : .medium)
+      let labelColor = isLatest ? QuotaPopoverColors.accentText : QuotaPopoverColors.secondaryText
+      if hourly {
+        if index.isMultiple(of: 4) {
+          drawText(hourLabel(for: column.date), font: font, color: labelColor, alignedAt: NSPoint(x: x, y: 7))
+        }
+      } else {
+        let weekday = calendar.component(.weekday, from: column.date)
+        drawText(Self.weekdayLabels[weekday - 1], font: font, color: labelColor, alignedAt: NSPoint(x: x, y: 7))
+      }
 
-      guard let value = day.amount else {
+      guard let value = column.amount else {
         if dollars {
-          drawText("—", font: font, color: weekdayColor, alignedAt: NSPoint(x: x, y: plot.minY + 9))
+          drawText("—", font: font, color: labelColor, alignedAt: NSPoint(x: x, y: plot.minY + 9))
         }
         continue
       }
@@ -230,27 +255,29 @@ final class DailyQuotaUsageChartView: NSView {
         let height = max(2, plot.height * CGFloat(min(value, axisMaximum) / axisMaximum))
         let barWidth = min(22, width * 0.59)
         let bar = NSRect(x: x - barWidth / 2, y: plot.minY, width: barWidth, height: height)
-        let barColor = dollars ? NSColor.systemIndigo.withAlphaComponent(isToday ? 1 : 0.74)
-          : (isToday ? QuotaPopoverColors.todayBar : QuotaPopoverColors.historyBar)
+        let barColor = dollars ? NSColor.systemIndigo.withAlphaComponent(isLatest ? 1 : 0.74)
+          : (isLatest ? QuotaPopoverColors.todayBar : QuotaPopoverColors.historyBar)
         barColor.setFill()
         let corner = min(3, height / 2)
         let path = NSBezierPath(roundedRect: bar, xRadius: corner, yRadius: corner)
         path.fill()
-        if dollars && day.booster > 0 {
+        if dollars && column.booster > 0 {
           NSGraphicsContext.saveGraphicsState()
           path.addClip()
           NSColor.systemPurple.setFill()
-          let top = height * CGFloat(min(1, day.booster / value))
+          let top = height * CGFloat(min(1, column.booster / value))
           NSBezierPath(rect: NSRect(x: bar.minX, y: bar.maxY - top, width: barWidth, height: top)).fill()
           NSGraphicsContext.restoreGraphicsState()
         }
         barTop = bar.maxY
       }
-      let valueColor = isToday ? QuotaPopoverColors.accentText : QuotaPopoverColors.primaryText
-      drawText(
-        valueText(value), font: font, color: valueColor,
-        alignedAt: NSPoint(x: x, y: barTop + 9)
-      )
+      if !hourly || value == 0 {
+        let valueColor = isLatest ? QuotaPopoverColors.accentText : QuotaPopoverColors.primaryText
+        drawText(
+          valueText(value), font: font, color: valueColor,
+          alignedAt: NSPoint(x: x, y: barTop + 9)
+        )
+      }
     }
   }
 
@@ -263,15 +290,22 @@ final class DailyQuotaUsageChartView: NSView {
     return AgentPlanBalance.dollars(value)
   }
 
-  /// 生成悬停和 VoiceOver 共用的日期与观测用量说明。
-  private func dayDescription(at index: Int) -> String {
-    let day = days[index]
-    let date = calendar.dateComponents([.month, .day], from: day.date)
-    let dateText = "\(date.month ?? 0)月\(date.day ?? 0)日"
-    guard let value = day.amount else { return "\(dateText)，暂无数据" }
+  /// 把小时起点格式化为北京时间整点，用于横轴和悬停提示。
+  /// - Parameter date: 对应某个小时柱的起始时间。
+  private func hourLabel(for date: Date) -> String {
+    String(format: "%02d:00", calendar.component(.hour, from: date))
+  }
+
+  /// 生成悬停和 VoiceOver 共用的日期、消费与加量包说明，小时图同时标注整点。
+  /// - Parameter column: 当前被解释的时段，包括起点、总用量和加量包用量。
+  private func columnDescription(_ column: UsageColumn) -> String {
+    let date = calendar.dateComponents([.month, .day], from: column.date)
+    let hour = hourly ? " \(hourLabel(for: column.date))（北京时间）" : ""
+    let dateText = "\(date.month ?? 0)月\(date.day ?? 0)日\(hour)"
+    guard let value = column.amount else { return "\(dateText)，暂无数据" }
     if dollars {
       return "\(dateText)，合计 \(AgentPlanBalance.dollars(value)) USD，基础额度 "
-        + "\(AgentPlanBalance.dollars(max(0, value - day.booster)))，加量包 \(AgentPlanBalance.dollars(day.booster))"
+        + "\(AgentPlanBalance.dollars(max(0, value - column.booster)))，加量包 \(AgentPlanBalance.dollars(column.booster))"
     }
     return "\(dateText)，已用约 \(DailyQuotaUsageView.percent(value))"
   }

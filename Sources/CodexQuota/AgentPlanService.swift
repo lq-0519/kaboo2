@@ -39,13 +39,13 @@ struct AgentPlanBalance {
   }
 }
 
-/// 每日图表的共用列，个人使用百分比，公司使用美元；空值表示当日数字尚未返回。
+/// 用量图表的共用列，个人使用百分比，公司使用美元；空值表示该时段用量尚未返回。
 struct UsageColumn: Equatable {
-  /// 对应统计时区的自然日起点。
+  /// 对应统计时区的自然日或整点起始时间。
   let date: Date
-  /// 当天的总用量，已包含加量包。
+  /// 该时段的总用量，已包含加量包。
   let amount: Double?
-  /// 公司当日用量中由加量包承担的部分，个人为零。
+  /// 公司用量中由加量包承担的部分，个人为零。
   var booster: Double = 0
 }
 
@@ -74,6 +74,26 @@ struct AgentPlanTrend {
   }
 }
 
+/// 保存最近一次成功查询中已返回的小时用量和可确认的零值。
+struct AgentPlanHourlyUsage {
+  /// 以北京时间整点索引，用于查询暂时失败后继续展示仍在最近 24 小时内的数据。
+  let values: [Date: UsageColumn]
+
+  /// 从 now 所在的北京时间整点向前取 23 个整点，并按时间从早到晚排列。
+  /// - Parameter now: 查询或展示时刻，决定窗口末尾包含哪个尚未结束的小时。
+  static func hourStarts(at now: Date) -> [Date] {
+    guard let current = AgentPlanTrend.calendar.dateInterval(of: .hour, for: now)?.start
+    else { return [] }
+    return (-23...0).map { current.addingTimeInterval(Double($0) * 3600) }
+  }
+
+  /// 以 now 对齐横轴，缓存中未记录的小时留空，不把新进入窗口的小时当作零用量。
+  /// - Parameter now: 弹窗展示时刻，默认使用当前时间。
+  func columns(at now: Date = Date()) -> [UsageColumn] {
+    Self.hourStarts(at: now).map { values[$0] ?? UsageColumn(date: $0, amount: nil) }
+  }
+}
+
 /// 在独立的后台串行队列中调用 Ark Connector 配套员工版命令，复用它的登录状态。
 final class AgentPlanService {
   /// 临时网络错误时保留同一席位的最近结果，避免和下一个员工混用。
@@ -82,20 +102,24 @@ final class AgentPlanService {
   private var balance: AgentPlanBalance?
   /// 最近一次验证过的日用量。
   private var trend: AgentPlanTrend?
+  /// 最近一次验证过的小时用量，切换席位时与日用量一起清空。
+  private var hourlyUsage: AgentPlanHourlyUsage?
 
-  /// 每轮先解析本人席位，随后独立获取余额和趋势，允许其中一个接口单独失败。
-  func fetch() -> (AgentPlanBalance?, AgentPlanTrend?, String?) {
+  /// 每轮先解析本人席位，随后分别获取余额、日用量和小时用量，单项失败不清空同席位缓存。
+  func fetch() -> (AgentPlanBalance?, AgentPlanTrend?, AgentPlanHourlyUsage?, String?) {
     do {
       let seat = try command(["plans", "get-seat-info"])
       guard let id = seat["seat_id"] as? String, !id.isEmpty else {
         balance = nil
         trend = nil
+        hourlyUsage = nil
         throw CodexQuotaError.transport("未找到员工席位，请检查 Ark Connector 登录")
       }
       if id != lastSeat {
         lastSeat = id
         balance = nil
         trend = nil
+        hourlyUsage = nil
       }
       var errors: [String] = []
       do {
@@ -117,9 +141,12 @@ final class AgentPlanService {
         )
       } catch { errors.append("余额查询失败") }
       do { trend = try readTrend(seat: id) } catch { errors.append("每日用量查询失败") }
-      return (balance, trend, errors.isEmpty ? nil : errors.joined(separator: "，"))
+      do { hourlyUsage = try readHourlyUsage(seat: id, now: Date()) } catch {
+        errors.append("小时用量查询失败")
+      }
+      return (balance, trend, hourlyUsage, errors.isEmpty ? nil : errors.joined(separator: "，"))
     } catch {
-      return (balance, trend, error.localizedDescription)
+      return (balance, trend, hourlyUsage, error.localizedDescription)
     }
   }
 
@@ -135,18 +162,9 @@ final class AgentPlanService {
     let calendar = AgentPlanTrend.calendar
     let today = calendar.startOfDay(for: Date())
     let dates = (-6...0).compactMap { calendar.date(byAdding: .day, value: $0, to: today) }
-    let format = DateFormatter()
-    format.locale = Locale(identifier: "en_US_POSIX")
-    format.timeZone = calendar.timeZone
-    format.dateFormat = "yyyy-MM-dd"
-    let start = format.string(from: dates[0])
-    let end = format.string(from: today)
-    let data = try command([
-      "usage", "plan-amount", "--seat-id", seat, "--interval", "day", "--start", start, "--end", end,
-    ])
-    guard data["seat_id"] as? String == seat, data["currency"] as? String == "USD",
-      data["start"] as? String == start, data["end"] as? String == end,
-      let total = number(data["total_amount"]), let items = data["items"] as? [[String: Any]]
+    guard let first = dates.first else { throw CodexQuotaError.invalidResponse }
+    let data = try queryUsage(seat: seat, from: first, through: today, interval: "day")
+    guard let total = number(data["total_amount"]), let items = data["items"] as? [[String: Any]]
     else { throw CodexQuotaError.invalidResponse }
     var values: [Date: UsageColumn] = [:]
     for item in items {
@@ -166,6 +184,72 @@ final class AgentPlanService {
       values[date] ?? UsageColumn(date: date, amount: consistent && (!partial || date < today) ? 0 : nil)
     }
     return AgentPlanTrend(days: days, total: total, partial: partial)
+  }
+
+  /// 按小时拉取覆盖展示窗口的自然日，核对趋势合计后仅为已覆盖的缺桶补零。
+  /// - Parameters:
+  ///   - seat: 本次查询的员工席位 ID，与余额和日用量查询使用同一个席位。
+  ///   - now: 计算最近 24 个小时和北京时间当天的基准时刻。
+  private func readHourlyUsage(seat: String, now: Date) throws -> AgentPlanHourlyUsage {
+    let calendar = AgentPlanTrend.calendar
+    let hours = AgentPlanHourlyUsage.hourStarts(at: now)
+    let today = calendar.startOfDay(for: now)
+    guard let first = hours.first, let last = hours.last,
+      let tomorrow = calendar.date(byAdding: .day, value: 1, to: today)
+    else { throw CodexQuotaError.invalidResponse }
+    let startDay = calendar.startOfDay(for: first)
+    let data = try queryUsage(seat: seat, from: startDay, through: today, interval: "hour", trendOnly: true)
+    guard data["interval"] as? String == "hour", let items = data["items"] as? [[String: Any]]
+    else { throw CodexQuotaError.invalidResponse }
+
+    var values: [Date: UsageColumn] = [:]
+    for item in items {
+      guard let time = number(item["time"]), let amount = number(item["total_amount"]),
+        let hour = calendar.dateInterval(of: .hour, for: Date(timeIntervalSince1970: time / 1000))?.start,
+        hour >= startDay, hour < tomorrow, values[hour] == nil
+      else { throw CodexQuotaError.invalidResponse }
+      values[hour] = UsageColumn(
+        date: hour, amount: amount, booster: number(item["booster_package_amount"]) ?? 0)
+    }
+    let sum = values.values.reduce(0.0) { $0 + ($1.amount ?? 0) }
+    let consistent = number(data["trend_total_amount"]).map { abs(sum - $0) < 0.00001 } ?? false
+    let partial = data["partial"] as? Bool != false
+    // 区间仍在统计时，只补已结束的自然日和最近返回的小时之前的空桶，尾部未返回的数据继续留空。
+    let missingAfter = max(today, values.keys.filter { $0 <= last }.max() ?? today)
+    let visible = hours.compactMap { hour -> UsageColumn? in
+      if let value = values[hour] { return value }
+      guard consistent, !partial || hour < missingAfter else { return nil }
+      return UsageColumn(date: hour, amount: 0)
+    }
+    return AgentPlanHourlyUsage(values: Dictionary(uniqueKeysWithValues: visible.map { ($0.date, $0) }))
+  }
+
+  /// 按北京时间传递起止日期，并校验返回结果属于请求的席位、币种和区间。
+  /// - Parameters:
+  ///   - seat: 本次查询的员工席位 ID。
+  ///   - start: 起始自然日内的任意时刻，发给接口时只保留日期。
+  ///   - end: 最后一个包含在查询区间内的自然日，同样只保留日期。
+  ///   - interval: 上游趋势粒度，取 `day` 或 `hour`。
+  ///   - trendOnly: 只读取趋势，不额外请求所查自然日的区间汇总。
+  private func queryUsage(
+    seat: String, from start: Date, through end: Date, interval: String, trendOnly: Bool = false
+  ) throws -> [String: Any] {
+    let format = DateFormatter()
+    format.locale = Locale(identifier: "en_US_POSIX")
+    format.timeZone = AgentPlanTrend.calendar.timeZone
+    format.dateFormat = "yyyy-MM-dd"
+    let startDate = format.string(from: start)
+    let endDate = format.string(from: end)
+    var arguments = [
+      "usage", "plan-amount", "--seat-id", seat, "--interval", interval,
+      "--start", startDate, "--end", endDate,
+    ]
+    if trendOnly { arguments += ["--mode", "trend"] }
+    let data = try command(arguments)
+    guard data["seat_id"] as? String == seat, data["currency"] as? String == "USD",
+      data["start"] as? String == startDate, data["end"] as? String == endDate
+    else { throw CodexQuotaError.invalidResponse }
+    return data
   }
 
   /// arguments 为员工版只读查询的完整参数。直接启动程序，限定运行时间，用私有日志保存请求、原始结果与错误。

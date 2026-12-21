@@ -1,11 +1,15 @@
 import AppKit
 
-/// 公司套餐区，展示七日用量和本月余额，位置由弹窗按当前提供方决定。
+/// 公司套餐区，依次展示小时用量、七日用量和本月余额。
 final class AgentPlanView: NSStackView {
   /// 今日总额包含加量包。
   private let today = NSTextField(labelWithString: "")
-  /// 明细按北京时间分桶。
-  private let chart = DailyQuotaUsageChartView()
+  /// 含当前小时的 24 个整点用量，置于七天图表上方。
+  private let hourlyChart = QuotaUsageChartView(style: .hourlyDollars)
+  /// 只累计小时图中已取得的金额，不把缺失的小时作为零用量统计。
+  private let hourlyTotal = NSTextField(labelWithString: "")
+  /// 七天用量按北京时间自然日分桶。
+  private let chart = QuotaUsageChartView(style: .dailyDollars)
   /// 区间累计使用接口返回合计。
   private let total = NSTextField(labelWithString: "")
   /// 展示月度基础余额与百分比。
@@ -30,27 +34,33 @@ final class AgentPlanView: NSStackView {
     alignment = .leading
     spacing = 6
     let title = NSTextField(labelWithString: "Agent Plan · 公司")
+    let hourlyTitle = NSTextField(labelWithString: "近 24 小时用量")
     let zone = NSTextField(labelWithString: "北京时间 · USD")
     let base = NSTextField(labelWithString: "本月基础额度")
-    for label in [title, today, base, remaining] {
+    for label in [title, today, hourlyTitle, base, remaining] {
       label.font = .monospacedDigitSystemFont(ofSize: 13, weight: .semibold)
       label.textColor = QuotaPopoverColors.primaryText
     }
     title.font = .systemFont(ofSize: 14, weight: .semibold)
     today.textColor = QuotaPopoverColors.accentText
-    for label in [total, zone, used, countdown, booster, status] {
+    for label in [hourlyTotal, total, zone, used, countdown, booster, status] {
       label.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
       label.textColor = QuotaPopoverColors.secondaryText
     }
     let header = NSStackView(views: [title, NSView(), today])
+    let hourlyHeader = NSStackView(views: [hourlyTitle, NSView(), hourlyTotal])
     let footer = NSStackView(views: [zone, NSView(), total])
     let amount = NSStackView(views: [base, NSView(), remaining])
-    for row in [header, footer, amount] { row.alignment = .firstBaseline }
-    for item: NSView in [header, chart, footer, amount, progress, used, countdown, booster, status] {
+    for row in [header, hourlyHeader, footer, amount] { row.alignment = .firstBaseline }
+    for item: NSView in [
+      header, hourlyHeader, hourlyChart, chart, footer, amount, progress, used, countdown, booster, status,
+    ] {
       addArrangedSubview(item)
       item.widthAnchor.constraint(equalTo: widthAnchor).isActive = true
     }
+    setCustomSpacing(12, after: hourlyChart)
     setCustomSpacing(12, after: footer)
+    hourlyChart.heightAnchor.constraint(equalToConstant: 94).isActive = true
     chart.heightAnchor.constraint(equalToConstant: 105).isActive = true
     progress.heightAnchor.constraint(equalToConstant: 6).isActive = true
   }
@@ -58,14 +68,21 @@ final class AgentPlanView: NSStackView {
   /// 该视图完全使用代码创建，不能从归档恢复。
   required init?(coder: NSCoder) { fatalError("不支持归档初始化") }
 
-  /// 从 store 读取独立的余额、趋势和错误状态，查询失败时保留最近成功的数字。
+  /// 根据余额、两种粒度的用量和查询状态更新各区域，查询失败时保留同一席位的数据。
+  /// - Parameter store: 提供公司余额、小时用量、日用量和查询错误的状态仓库。
   func update(_ store: CodexQuotaStore) {
     let balance = store.planBalance
     let trend = store.planTrend
     let money = AgentPlanBalance.dollars
     today.stringValue = trend?.todayAmount().map { "今日已用 \(money($0)) USD" } ?? "今日暂无数据"
+    let hours = store.planHourlyUsage?.columns() ?? []
+    let hourlyAmounts = hours.compactMap(\.amount)
+    hourlyChart.isHidden = hours.isEmpty
+    hourlyChart.update(hours)
+    hourlyTotal.stringValue = hourlyAmounts.isEmpty
+      ? "暂无用量数据" : "已统计 \(money(hourlyAmounts.reduce(0, +))) USD"
     chart.isHidden = trend == nil
-    chart.update(days: trend?.days ?? [], dollars: true)
+    chart.update(trend?.days ?? [])
     total.stringValue = trend.map { "近 7 天合计 \(money($0.total)) USD" } ?? "尚无用量数据"
     remaining.stringValue = balance.map { "剩余 \(money($0.remaining)) USD · \($0.title(percent: true))" } ?? "—"
     progress.update(remainingPercent: balance?.window.remainingPercent ?? 0, color: .systemIndigo)

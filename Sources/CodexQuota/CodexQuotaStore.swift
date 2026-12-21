@@ -6,7 +6,7 @@ final class CodexQuotaStore {
   let provider = CodexProviderCoordinator()
   /// 独立的公司额度查询，个人登录失败时仍可继续执行。
   private let planService = AgentPlanService()
-  /// 让三次员工版查询在同一后台队列中顺序完成。
+  /// 在同一后台队列中顺序完成席位、余额、日用量和小时用量查询。
   private let planQueue = DispatchQueue(label: "com.local.CodexQuota.plan", qos: .utility)
   /// 公司额度刷新不受个人订阅定时器影响。
   private var planTimer: Timer?
@@ -16,6 +16,8 @@ final class CodexQuotaStore {
   private(set) var planBalance: AgentPlanBalance?
   /// 公司最近七个北京时间自然日的用量。
   private(set) var planTrend: AgentPlanTrend?
+  /// 公司最近一次成功获取的小时用量，弹窗根据当前整点截取最近 24 小时。
+  private(set) var planHourlyUsage: AgentPlanHourlyUsage?
   /// 仅在公司额度区域展示的查询错误。
   private(set) var planError: String?
   /// 只更新设置中的联动提示，保留输入中的窗口数字。
@@ -355,7 +357,7 @@ final class CodexQuotaStore {
     planTimer?.tolerance = 2
   }
 
-  /// 同一席位沿用最近成功的余额和日统计，单侧失败不会清空另一侧数据。
+  /// 同一席位沿用最近成功的余额、日用量和小时用量，单项查询失败不清空其他结果。
   private func refreshPlan() {
     guard !isShuttingDown, !planLoading else { return }
     planLoading = true
@@ -365,7 +367,7 @@ final class CodexQuotaStore {
       let result = service.fetch()
       DispatchQueue.main.async {
         guard let self, !self.isShuttingDown else { return }
-        (self.planBalance, self.planTrend, self.planError) = result
+        (self.planBalance, self.planTrend, self.planHourlyUsage, self.planError) = result
         self.planLoading = false
         self.onChange?()
       }

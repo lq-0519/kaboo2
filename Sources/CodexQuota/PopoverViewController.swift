@@ -23,7 +23,7 @@ final class PopoverViewController: NSViewController {
   /// 在个人额度区展示今天和最近七个本地自然日观察到的七天额度消耗。
   private let dailyQuotaUsageView = DailyQuotaUsageView()
 
-  /// 公司额度区包含七日用量和当月余额，切换顺序时复用已有图表。
+  /// 公司额度区包含小时用量、七日用量和当月余额，切换提供方时整组移动。
   private let planView = AgentPlanView(frame: .zero)
   /// 状态显示实际运行中的提供方，空闲时标注全局默认值。
   private let routeLabel = NSTextField(labelWithString: "")
