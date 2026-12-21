@@ -119,13 +119,20 @@ final class QuotaUsageChartView: NSView {
   private let style: Style
   /// 美元图使用独立刻度，并按颜色区分基础额度和加量包。
   private var dollars: Bool { style != .dailyPercent }
-  /// 小时图按两位小时标注每列，不在图上常驻任何金额。
+  /// 小时图按两位小时标注每列，保留纵轴刻度，单列金额只在悬停时展示。
   private var hourly: Bool { style == .hourlyDollars }
   /// 公历的星期编号从周日为 1 开始，按编号查表生成两个字的横轴标签。
   private static let weekdayLabels = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"]
 
-  /// 日图给纵轴刻度预留空间；小时图不显示数值刻度，使用全宽。
-  private var axisWidth: CGFloat { hourly ? 0 : 44 }
+  /// 给左侧纵轴刻度预留宽度，绘图和列热区都从刻度右侧开始。
+  private let axisWidth: CGFloat = 44
+
+  /// 用于绘制和悬停定位的共同绘图区，左侧留给纵轴，下方留给时间标签。
+  private var plotRect: NSRect {
+    NSRect(
+      x: bounds.minX + axisWidth, y: bounds.minY + 17,
+      width: bounds.width - axisWidth, height: bounds.height - (hourly ? 27 : 36))
+  }
 
   /// 按时段均分图表宽度，提供 VoiceOver 热区以及日图的原生提示。
   private let columns: [NSView]
@@ -241,11 +248,14 @@ final class QuotaUsageChartView: NSView {
   /// - Parameter point: 窗口坐标系下的鼠标位置。
   private func trackHour(at point: NSPoint) {
     let location = convert(point, from: nil)
-    guard hourly, bounds.width > 0, visibleRect.contains(location) else {
+    let plot = plotRect
+    guard hourly, plot.width > 0, visibleRect.contains(location),
+      location.x >= plot.minX, location.x < plot.maxX
+    else {
       hoveredIndex = nil
       return
     }
-    let index = Int((location.x - bounds.minX) / bounds.width * CGFloat(columns.count))
+    let index = Int((location.x - plot.minX) / plot.width * CGFloat(columns.count))
     hoveredIndex = usage.indices.contains(index) ? index : nil
   }
 
@@ -270,8 +280,7 @@ final class QuotaUsageChartView: NSView {
   /// - Parameter dirtyRect: AppKit 本次要求重绘的区域，图表仍使用完整边界计算柱位。
   override func draw(_ dirtyRect: NSRect) {
     super.draw(dirtyRect)
-    let plot = NSRect(
-      x: axisWidth, y: 17, width: bounds.width - axisWidth, height: bounds.height - (hourly ? 27 : 36))
+    let plot = plotRect
     guard plot.width > 0, plot.height > 0 else { return }
     let width = plot.width / CGFloat(columns.count)
     if let hoveredIndex {
@@ -291,12 +300,10 @@ final class QuotaUsageChartView: NSView {
       QuotaPopoverColors.border.withAlphaComponent(index == 0 ? 1 : 0.70).setStroke()
       line.lineWidth = 1
       line.stroke()
-      if !hourly {
-        drawText(
-          valueText(axisMaximum * fraction), font: axisFont, color: QuotaPopoverColors.secondaryText,
-          alignedAt: NSPoint(x: plot.minX - 5, y: y), rightAligned: true
-        )
-      }
+      drawText(
+        valueText(axisMaximum * fraction), font: axisFont, color: QuotaPopoverColors.secondaryText,
+        alignedAt: NSPoint(x: plot.minX - 5, y: y), rightAligned: true
+      )
     }
 
     let calendar = self.calendar
