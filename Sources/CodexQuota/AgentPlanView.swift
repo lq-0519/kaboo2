@@ -63,13 +63,7 @@ final class AgentPlanView: NSStackView {
     let balance = store.planBalance
     let trend = store.planTrend
     let money = AgentPlanBalance.dollars
-    let sameDay = trend?.days.last.map {
-      var calendar = Calendar(identifier: .gregorian)
-      calendar.timeZone = TimeZone(identifier: "Asia/Shanghai")!
-      return calendar.isDateInToday($0.date)
-    } ?? false
-    today.stringValue = sameDay ? trend?.days.last?.amount.map { "今日已用 \(money($0)) USD" }
-      ?? "今日暂无数据" : "今日暂无数据"
+    today.stringValue = trend?.todayAmount().map { "今日已用 \(money($0)) USD" } ?? "今日暂无数据"
     chart.isHidden = trend == nil
     chart.update(days: trend?.days ?? [], dollars: true)
     total.stringValue = trend.map { "近 7 天合计 \(money($0.total)) USD" } ?? "尚无用量数据"

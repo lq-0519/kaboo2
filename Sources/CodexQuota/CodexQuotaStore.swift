@@ -28,6 +28,14 @@ final class CodexQuotaStore {
       onChange?()
     }
   }
+  /// 是否在 Agent Plan 菜单栏余额左侧显示今日已用。默认关闭；保存后仅重绘，不触发查询。
+  var planShowsTodayUsage: Bool {
+    get { UserDefaults.standard.bool(forKey: "agentPlan.showTodayUsage") }
+    set {
+      UserDefaults.standard.set(newValue, forKey: "agentPlan.showTodayUsage")
+      onChange?()
+    }
+  }
   /// 员工版查询间隔，初始为一分钟。
   var planInterval: Int {
     get { Self.clampInterval(UserDefaults.standard.object(forKey: "agentPlan.interval") as? Int ?? 60) }

@@ -43,7 +43,9 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate, NSToo
   /// Reads and edits Codex's saved transport independently of quota or card refresh operations.
   private let transportSettings = CodexTransportSettings()
 
-  /// 切换菜单栏中公司剩余美元和剩余百分比的上下顺序，两项始终同时显示。
+  /// 选择菜单栏只显示公司余额，或在每行的余额左侧同时显示今日已用。
+  private let planDisplayMode = NSPopUpButton()
+  /// 切换菜单栏中公司额度的美元行和百分比行的上下顺序。
   private let planOrder = NSPopUpButton()
   /// 独立刷新周期，单位为秒。
   private let planSeconds = NSTextField()
@@ -521,6 +523,10 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate, NSToo
       ]
     )
 
+    planDisplayMode.addItems(withTitles: ["仅剩余额度", "今日已用 / 剩余额度"])
+    planDisplayMode.target = self
+    planDisplayMode.action = #selector(planDisplayModeChanged)
+    planDisplayMode.setAccessibilityLabel("Agent Plan 菜单栏显示方式")
     planOrder.addItems(withTitles: ["美元在上，百分比在下", "百分比在上，美元在下"])
     planOrder.target = self
     planOrder.action = #selector(planOrderChanged)
@@ -538,6 +544,7 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate, NSToo
     let reset = NSButton(title: "恢复默认", target: self, action: #selector(clearPlanWindow))
     for button in [apply, reset] { button.controlSize = .small }
     let planGrid = settingsGrid(rows: [
+      [settingLabel("显示方式"), trailingControls([planDisplayMode])],
       [settingLabel("显示顺序"), trailingControls([planOrder])],
       [settingLabel("额度刷新"), trailingControls([planSeconds, settingLabel("秒")])],
     ])
@@ -760,6 +767,11 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate, NSToo
     resizeToFitContents()
   }
 
+  /// 保存下拉菜单中的展示方式，使用已有的余额和日用量立即重绘菜单栏。
+  @objc private func planDisplayModeChanged() {
+    store.planShowsTodayUsage = planDisplayMode.indexOfSelectedItem == 1
+  }
+
   /// 保存选中的上下顺序，使用已有的月额度立即重绘菜单栏，无需重新查询。
   @objc private func planOrderChanged() {
     store.planPercentFirst = planOrder.indexOfSelectedItem == 1
@@ -800,6 +812,7 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate, NSToo
 
   /// Synchronizes every control from persisted values and current macOS service state.
   private func render() {
+    planDisplayMode.selectItem(at: store.planShowsTodayUsage ? 1 : 0)
     planOrder.selectItem(at: store.planPercentFirst ? 1 : 0)
     if planSeconds.currentEditor() == nil { planSeconds.integerValue = store.planInterval }
     renderPlanStatus()

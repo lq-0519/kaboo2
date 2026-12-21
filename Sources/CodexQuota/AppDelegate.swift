@@ -135,12 +135,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let provider = store.provider
     if provider.showsPlan {
       let balance = store.planBalance
-      // 两行取自同一次月度余额查询，日明细和个人重置时间都不参与公司额度的展示。
       let dollars = balance?.title(percent: false) ?? "—"
       let percentage = balance?.title(percent: true) ?? "—"
+      let showsTodayUsage = store.planShowsTodayUsage
+      let todayAmount = showsTodayUsage ? store.planTrend?.todayAmount(at: now) : nil
+      let todayDollars = todayAmount.map { "$" + AgentPlanBalance.dollars($0) } ?? "—"
+      let todayPercentage = balance.flatMap { balance in
+        todayAmount.map { AgentPlanBalance.percentage($0 / balance.total * 100) }
+      } ?? "—"
+      let dollarRow = showsTodayUsage ? "\(todayDollars)/\(dollars)" : dollars
+      let percentRow = showsTodayUsage ? "\(todayPercentage)/\(percentage)" : percentage
       let percentFirst = store.planPercentFirst
-      let upper = (store.planError == nil ? "" : "⚠ ") + (percentFirst ? percentage : dollars)
-      let lower = percentFirst ? dollars : percentage
+      let upper = (store.planError == nil ? "" : "⚠ ") + (percentFirst ? percentRow : dollarRow)
+      let lower = percentFirst ? dollarRow : percentRow
       let personal = provider.activity.personal && provider.activity.plan ? sevenDayTitle : nil
       let color = store.menuBarDynamicColorsEnabled ? balance?.window.remainingPercent : nil
       let key = [
@@ -158,6 +165,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       }
       let hint = [provider.summary, provider.message, "个人 7 天剩余 \(sevenDayTitle)",
         balance == nil ? "Agent Plan 暂无数据" : "Agent Plan 剩余 \(dollars) · \(percentage)",
+        showsTodayUsage ? "今日已用（北京时间）\(todayDollars) · \(todayPercentage)" : "",
         store.planError ?? "",
       ].filter { !$0.isEmpty }.joined(separator: "\n")
       button.toolTip = hint

@@ -28,7 +28,11 @@ struct AgentPlanBalance {
   /// 按菜单栏选择 percent 输出百分比或带美元符号的余额。
   func title(percent: Bool) -> String {
     if !percent { return "$" + Self.dollars(remaining) }
-    let value = window.remainingPercent
+    return Self.percentage(window.remainingPercent)
+  }
+
+  /// 将已经按 0～100 刻度换算的 value 格式化为百分比；保留微量用量，不截断可能超过 100% 的比例。
+  static func percentage(_ value: Double) -> String {
     if value > 0 && value < 0.005 { return "<0.01%" }
     if value < 100 && value > 99.995 { return ">99.99%" }
     return String(format: "%.2f%%", value)
@@ -47,12 +51,27 @@ struct UsageColumn: Equatable {
 
 /// 公司席位的七天明细和合计，按服务端北京时间切日。
 struct AgentPlanTrend {
+  /// 趋势查询和展示共用的北京时间日历，避免随设备时区改变统计日。
+  static let calendar: Calendar = {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = TimeZone(identifier: "Asia/Shanghai")!
+    return calendar
+  }()
+
   /// 最近七个自然日，由早到晚排列。
   let days: [UsageColumn]
   /// 服务端在整个区间内返回的合计金额。
   let total: Double
   /// 统计区间是否仍有尚未结算的用量。
   let partial: Bool
+
+  /// 读取趋势最后一天的总用量（含加量包）；只有日期确实是今天才使用，未返回用量时不当作零。
+  /// - Parameter now: 展示时刻，用于按北京时间判断当前统计日。
+  func todayAmount(at now: Date = Date()) -> Double? {
+    guard let latest = days.last, Self.calendar.isDate(latest.date, inSameDayAs: now)
+    else { return nil }
+    return latest.amount
+  }
 }
 
 /// 在独立的后台串行队列中调用 Ark Connector 配套员工版命令，复用它的登录状态。
@@ -113,8 +132,7 @@ final class AgentPlanService {
 
   /// 用本人席位 seat 查询含今天的七天趋势；仅在明细与汇总对齐时将省略的零消费日补零。
   private func readTrend(seat: String) throws -> AgentPlanTrend {
-    var calendar = Calendar(identifier: .gregorian)
-    calendar.timeZone = TimeZone(identifier: "Asia/Shanghai")!
+    let calendar = AgentPlanTrend.calendar
     let today = calendar.startOfDay(for: Date())
     let dates = (-6...0).compactMap { calendar.date(byAdding: .day, value: $0, to: today) }
     let format = DateFormatter()
