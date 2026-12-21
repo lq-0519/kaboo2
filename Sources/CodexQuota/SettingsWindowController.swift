@@ -49,8 +49,18 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate, NSToo
   private let planOrder = NSPopUpButton()
   /// 独立刷新周期，单位为秒。
   private let planSeconds = NSTextField()
-  /// 展示当前原始窗口或已保存的公司自定义值，只有手动应用后才改变偏好。
+  /// 选择要编辑的 Agent Plan 模型，不切换 Codex 当前会话的模型。
+  private let planModels = NSPopUpButton(frame: .zero, pullsDown: false)
+  /// 记录已渲染的模型列表，以便自动刷新时保留当前选择。
+  private var renderedPlanModels: [AgentPlanModelWindow] = []
+  /// 展示所选公司模型的原始窗口，只有手动应用后才改变偏好。
   private let planWindow = NSTextField()
+  /// 应用所选模型输入框里的窗口。
+  private let applyPlanWindowButton = NSButton(title: "应用", target: nil, action: nil)
+  /// 将所选模型改为个人 Codex 的同模型默认窗口。
+  private let resetPlanWindowButton = NSButton(title: "重置为个人默认", target: nil, action: nil)
+  /// 展示所选模型的重置目标，或说明为什么没有可用的个人默认值。
+  private let planWindowDefault = NSTextField(wrappingLabelWithString: "")
   /// 区分自动回显和用户输入，避免刷新覆盖未提交的数字或误存个人窗口。
   private var planWindowEdited = false
   /// 反馈当前提供方、上下文窗口和配置读取状态。
@@ -533,6 +543,9 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate, NSToo
     planOrder.setAccessibilityLabel("Agent Plan 菜单栏显示顺序")
     configureNumberField(planSeconds, minimum: 10, maximum: 86400, action: #selector(planIntervalChanged))
     planSeconds.setAccessibilityLabel("Agent Plan 刷新秒数")
+    planModels.target = self
+    planModels.action = #selector(planModelChanged)
+    planModels.setAccessibilityLabel("要配置上下文窗口的 Agent Plan 模型")
     planWindow.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
     planWindow.alignment = .right
     planWindow.placeholderString = "暂未读取"
@@ -540,20 +553,24 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate, NSToo
     planWindow.delegate = self
     planWindow.target = self
     planWindow.action = #selector(applyPlanWindow)
-    let apply = NSButton(title: "应用", target: self, action: #selector(applyPlanWindow))
-    let reset = NSButton(title: "恢复默认", target: self, action: #selector(clearPlanWindow))
-    for button in [apply, reset] { button.controlSize = .small }
+    applyPlanWindowButton.target = self
+    applyPlanWindowButton.action = #selector(applyPlanWindow)
+    resetPlanWindowButton.target = self
+    resetPlanWindowButton.action = #selector(resetPlanWindow)
+    for button in [applyPlanWindowButton, resetPlanWindowButton] { button.controlSize = .small }
     let planGrid = settingsGrid(rows: [
       [settingLabel("显示方式"), trailingControls([planDisplayMode])],
       [settingLabel("显示顺序"), trailingControls([planOrder])],
       [settingLabel("额度刷新"), trailingControls([planSeconds, settingLabel("秒")])],
     ])
     let windowGrid = settingsGrid(rows: [
-      [settingLabel("窗口大小（tokens）"), trailingControls([planWindow, apply, reset])],
+      [settingLabel("模型"), trailingControls([planModels])],
+      [settingLabel("窗口大小（tokens）"),
+        trailingControls([planWindow, applyPlanWindowButton, resetPlanWindowButton])],
     ])
     let planHint = NSTextField(wrappingLabelWithString:
-      "在 Ark Connector 切换到公司或还原到个人，或手动修改生效的公司上下文窗口后，小工具会等任务结束再重启 Codex。不会修改已有聊天的模型或提供方。")
-    for label in [planHint, planStatus, windowError] {
+      "只修改所选模型的公司窗口，不修改个人设置或压缩阈值配置。输入框留空后点「应用」，可改回公司窗口。保存后等任务结束再重启 Codex。")
+    for label in [planHint, planWindowDefault, planStatus, windowError] {
       label.font = .systemFont(ofSize: 11)
       label.textColor = .secondaryLabelColor
     }
@@ -579,7 +596,7 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate, NSToo
     ])
     addPage("Agent Plan", symbol: "building.2", sections: [
       section("菜单栏与刷新", rows: [planGrid]),
-      section("上下文窗口", rows: [windowGrid, windowError, planHint]),
+      section("上下文窗口", rows: [windowGrid, planWindowDefault, windowError, planHint]),
       section("当前状态", rows: [planStatus]),
     ])
     addPage("重置卡", symbol: "creditcard", sections: [
@@ -734,32 +751,67 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate, NSToo
     }
   }
 
-  /// 根据 obj 中的输入控件识别手动编辑，重新输入相同数字也允许显式保存为公司窗口。
+  /// 根据 obj 中的输入控件识别手动编辑，不让定时刷新覆盖未提交的输入。
   func controlTextDidChange(_ obj: Notification) {
     if obj.object as? NSTextField === planWindow { planWindowEdited = true }
   }
 
-  /// 优先展示已保存的公司窗口，否则回显当前提供方的原始窗口。force 用于重新打开设置或明确恢复默认。
+  /// 查出下拉框选中的公司模型及其窗口。
+  private var selectedPlanModel: AgentPlanModelWindow? {
+    guard let slug = planModels.selectedItem?.representedObject as? String else { return nil }
+    return renderedPlanModels.first { $0.slug == slug }
+  }
+
+  /// 回显所选模型的实际配置。force 为真时丢弃未提交的数字，例如切换模型后。
   private func fillPlanWindow(force: Bool = false) {
-    let route = store.provider
-    let text = (route.window ?? route.config?.originalWindow).map(String.init) ?? ""
+    let text = selectedPlanModel?.window.map(String.init) ?? ""
     guard force || (!planWindowEdited && text != planWindow.stringValue) else { return }
     planWindowEdited = false
     planWindow.stringValue = text
     windowError.isHidden = true
   }
 
-  /// 显示配置读取状态，并注明当前窗口来自个人配置还是公司配置。
+  /// 刷新模型选择、重置目标和保存状态；只重新生成变化过的模型菜单。
   private func renderPlanStatus() {
     let route = store.provider
-    fillPlanWindow()
-    var messages = [route.summary]
-    if let config = route.config, let value = config.originalWindow {
-      let source = config.isPlan ? "公司默认" : (config.isSupported ? "个人窗口" : "模型窗口")
-      messages.append("\(source) \(value) tokens")
+    let models = route.config?.models ?? []
+    let oldSelection = selectedPlanModel?.slug
+    if renderedPlanModels != models {
+      renderedPlanModels = models
+      planModels.removeAllItems()
+      for model in models {
+        let item = NSMenuItem(title: model.name, action: nil, keyEquivalent: "")
+        item.representedObject = model.slug
+        planModels.menu?.addItem(item)
+      }
+      if let item = planModels.itemArray.first(where: { ($0.representedObject as? String) == oldSelection })
+        ?? planModels.itemArray.first(where: { ($0.representedObject as? String) == route.config?.model })
+      {
+        planModels.select(item)
+      } else if !models.isEmpty {
+        planModels.selectItem(at: 0)
+      }
     }
-    if let custom = route.window {
-      messages.append("已保存 \(custom) tokens" + (route.config?.isPlan == true ? "" : "，下次使用公司模式时应用"))
+    let selected = selectedPlanModel
+    fillPlanWindow(force: selected?.slug != oldSelection)
+    let editable = selected != nil && !route.isSavingWindow
+    planModels.isEnabled = editable
+    planWindow.isEnabled = editable
+    applyPlanWindowButton.isEnabled = editable
+    resetPlanWindowButton.isEnabled = editable && selected?.resettableWindow != nil
+    if let value = selected?.resettableWindow {
+      planWindowDefault.stringValue = "个人 Codex 默认：\(value) tokens"
+    } else if selected?.personalDefault != nil {
+      planWindowDefault.stringValue = "个人默认窗口超过公司模型上限，不能重置。"
+    } else if selected != nil {
+      planWindowDefault.stringValue = "个人 Codex 未提供同 ID 模型的默认窗口，可手动设置。"
+    } else {
+      planWindowDefault.stringValue = route.config?.windowIssue ?? "切换到 Agent Plan 后选择模型。"
+    }
+    var messages = [route.summary]
+    if let selected, let value = selected.window {
+      let source = selected.isOverridden ? "单独设置" : "公司配置"
+      messages.append("\(source) \(value) tokens")
     }
     if !route.message.isEmpty { messages.append(route.message) }
     planStatus.stringValue = messages.joined(separator: " · ")
@@ -783,31 +835,41 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate, NSToo
     planSeconds.integerValue = store.planInterval
   }
 
-  /// 将输入的正整数保存为公司原始上下文窗口；不在编辑过程中触发重启。
+  /// 切换编辑对象并回显该模型的设置，不改变 Codex 当前使用的模型。
+  @objc private func planModelChanged() {
+    fillPlanWindow(force: true)
+    renderPlanStatus()
+  }
+
+  /// 校验并保存所选模型的窗口；输入留空表示恢复公司窗口。
   @objc private func applyPlanWindow() {
-    guard planWindowEdited else { return }
+    guard planWindowEdited, let model = selectedPlanModel else { return }
     let text = planWindow.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
       .replacingOccurrences(of: ",", with: "")
-    if text.isEmpty { clearPlanWindow(); return }
-    guard let value = Int(text), value > 0, value <= Int(Int32.max) else {
-      windowError.stringValue = "请输入正整数 token 数，或留空跟随默认值"
+    if text.isEmpty {
+      submitPlanWindow(.companyDefault, for: model)
+      return
+    }
+    let maximum = model.maximum ?? Int(Int32.max)
+    guard let value = Int(text), value > 0, value <= maximum else {
+      windowError.stringValue = "请输入 1 到 \(maximum) 之间的整数，或留空恢复公司窗口。"
       windowError.isHidden = false
       resizeToFitContents()
       return
     }
-    windowError.isHidden = true
-    planWindowEdited = false
-    planWindow.stringValue = String(value)
-    store.provider.setWindow(value)
-    renderPlanStatus()
+    submitPlanWindow(.custom(value), for: model)
   }
 
-  /// 清空本工具的窗口覆盖，恢复本次 Ark Connector 写入的原值。
-  @objc private func clearPlanWindow() {
-    windowError.isHidden = true
-    store.provider.setWindow(nil)
+  /// 一键将所选公司模型改为它在个人 Codex 中的默认窗口。
+  @objc private func resetPlanWindow() {
+    guard let model = selectedPlanModel, model.resettableWindow != nil else { return }
+    submitPlanWindow(.personalDefault, for: model)
+  }
+
+  /// 将 target 提交给协调器，只根据实际回读结果显示 model 的新窗口。
+  private func submitPlanWindow(_ target: AgentPlanWindowEdit.Target, for model: AgentPlanModelWindow) {
     fillPlanWindow(force: true)
-    renderPlanStatus()
+    store.provider.setWindow(AgentPlanWindowEdit(slug: model.slug, target: target))
   }
 
   /// Synchronizes every control from persisted values and current macOS service state.

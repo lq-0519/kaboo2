@@ -10,19 +10,34 @@ struct ProviderConfiguration {
   let provider: String
   /// 当前是否为可识别的个人连接或 Ark Connector 员工配置。
   let isSupported: Bool
-  /// 当前提供方未应用本工具覆盖时的原始窗口，未显式指定时读取所选模型的目录值。
-  let originalWindow: Int?
+  /// 当前 Codex 默认模型 ID，只用于设置页的初始选择。
+  let model: String?
+  /// Ark 来源目录；监听它和个人缓存以刷新模型列表和重置目标。
+  let catalog: URL?
+  /// 当前可编辑的 Agent Plan 模型。
+  let models: [AgentPlanModelWindow]
+  /// 公司模式下不能编辑窗口时的具体原因。
+  let windowIssue: String?
   /// 本轮是否修改了上下文，需要让桌面进程重新加载。
   let changedWindow: Bool
   /// 只按提供方识别公司模式，同名模型可能来自两种额度。
   var isPlan: Bool { provider == "arkcli-agent-plan" }
   /// 检测等待退出期间是否又发生了保存或文件替换。
-  var unchanged: Bool { !stamp.isEmpty && stamp == Self.stamp(home) }
+  var unchanged: Bool { !stamp.isEmpty && stamp == Self.stamp(home, catalog: catalog) }
 
-  /// 读取 home 目录下配置文件的时间和文件编号，兼容外部工具的原子替换。
-  static func stamp(_ home: URL) -> String {
-    guard let attrs = try? FileManager.default.attributesOfItem(
-      atPath: home.appendingPathComponent("config.toml").path),
+  /// 读取 home 中配置的版本；传入 catalog 时同时跟踪公司来源与个人默认值缓存。
+  static func stamp(_ home: URL, catalog: URL? = nil) -> String {
+    let config = fileStamp(home.appendingPathComponent("config.toml"))
+    guard let catalog else { return config }
+    let caches = AgentPlanContextCatalog.personalCacheNames.map {
+      fileStamp(home.appendingPathComponent($0))
+    }
+    return ([config, fileStamp(catalog)] + caches).joined(separator: ":")
+  }
+
+  /// 读取 url 的时间和文件编号，兼容外部工具的原子替换。
+  private static func fileStamp(_ url: URL) -> String {
+    guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
       let date = attrs[.modificationDate] as? Date
     else { return "" }
     return "\(date.timeIntervalSince1970)-\(attrs[.systemFileNumber] ?? 0)-\(attrs[.size] ?? 0)"
@@ -43,8 +58,10 @@ final class CodexProviderCoordinator {
   private var observedStamp = ""
   /// 下轮需要重新读取配置，包括上下文偏好被编辑的情况。
   private var reload = true
-  /// 标记公司模式下的手动窗口编辑，与提供方变化分开判断。
-  private var windowEdit = false
+  /// 下次读取时提交的逐模型编辑，避免在主线程写配置。
+  private var windowEdit: AgentPlanWindowEdit?
+  /// 从用户提交到写入结果返回期间，防止重复点击与切换编辑模型。
+  private(set) var isSavingWindow = false
   /// 绑定被观察的桌面进程；用户自行关闭或重开后不再沿用旧进程的重启请求。
   private var observedPID: pid_t?
   /// 该进程首次观察到的模式（或已请求重载的模式）；仅个人与公司之间的变化需要重启。
@@ -74,8 +91,6 @@ final class CodexProviderCoordinator {
     config?.isSupported == true && config?.isPlan == false && !activity.plan
       && !reload && config?.unchanged == true
   }
-  /// 用户输入的原始 token 数，默认使用 Ark Connector 提供的值。
-  var window: Int? { UserDefaults.standard.object(forKey: "agentPlan.context") as? Int }
   /// 标出实际运行态与默认配置不一致的情况，不将未知状态表述为已扣费。
   var summary: String {
     if activity.personal && activity.plan { return "个人和 Agent Plan 同时运行" }
@@ -96,12 +111,14 @@ final class CodexProviderCoordinator {
   /// 应用退出时停止检测。
   func stop() { timer?.invalidate(); timer = nil }
 
-  /// value 是用户输入的原始 token 数；传空时撤销覆盖并恢复原值。
-  func setWindow(_ value: Int?) {
-    guard value != window else { return }
-    UserDefaults.standard.set(value, forKey: "agentPlan.context")
-    windowEdit = config?.isPlan == true && config?.unchanged == true
+  /// 通过 edit 指定模型和修改动作；串行提交并等待结果后才更新设置页。
+  func setWindow(_ edit: AgentPlanWindowEdit) {
+    guard !isSavingWindow, config?.isPlan == true else { return }
+    windowEdit = edit
+    isSavingWindow = true
+    message = "正在保存上下文窗口…"
     reload = true
+    onChange?()
     poll()
   }
 
@@ -114,7 +131,7 @@ final class CodexProviderCoordinator {
   /// 比较配置版本，只在变化时通过 App Server 读取生效配置；平时仅读取未完成轮次。
   private func poll() {
     guard timer != nil, !working else { return }
-    let stamp = ProviderConfiguration.stamp(settings.homeURL)
+    let stamp = ProviderConfiguration.stamp(settings.homeURL, catalog: config?.catalog)
     if stamp != observedStamp {
       observedStamp = stamp
       reload = true
@@ -122,17 +139,16 @@ final class CodexProviderCoordinator {
     }
     if let retryRead, retryRead <= Date() { reload = true }
     let read = reload
-    let explicitWindowEdit = windowEdit
-    windowEdit = false
+    let edit = windowEdit
+    windowEdit = nil
     if read { retryRead = nil }
     reload = false
     let app = desktop
     let launch = app?.launchDate
-    let requested = window
     let settings = self.settings
     working = true
     worker.async { [weak self] in
-      let route = read ? Result { try settings.provider(requested: requested) } : nil
+      let route = read ? Result { try settings.provider(edit: edit) } : nil
       let running = Result {
         try launch.map { try CodexThreadStore.activity(home: settings.homeURL, launch: $0) }
           ?? CodexThreadStore.Activity()
@@ -140,6 +156,7 @@ final class CodexProviderCoordinator {
       DispatchQueue.main.async {
         guard let self, self.timer != nil else { return }
         self.working = false
+        if edit != nil { self.isSavingWindow = false }
         guard !self.reload else { self.poll(); return }
         let old = (self.activity, self.message)
         defer {
@@ -163,10 +180,14 @@ final class CodexProviderCoordinator {
               self.pendingWindowReload = false
             } else if !snapshot.isPlan {
               self.pendingWindowReload = false
-            } else if explicitWindowEdit && snapshot.changedWindow && app != nil {
+            } else if snapshot.changedWindow && app != nil {
               self.pendingWindowReload = true
             }
           } catch {
+            if edit != nil {
+              self.message = "窗口保存失败，\(error.localizedDescription)"
+              return
+            }
             self.config = nil
             self.retryRead = Date().addingTimeInterval(20)
             self.message = "提供方读取失败，\(error.localizedDescription)"

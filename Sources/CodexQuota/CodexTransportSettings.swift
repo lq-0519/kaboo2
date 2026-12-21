@@ -26,7 +26,7 @@ struct CodexTransportSnapshot {
   let configPath: String
 }
 
-/// Edits only Codex's transport-related user keys through its comment-preserving config API.
+/// 通过 Codex 的配置接口修改用户级连接设置和 Agent Plan 模型目录。
 /// No model request, login change, process restart or current-thread override is performed.
 final class CodexTransportSettings {
   /// A private provider ID is required because modern Codex rejects overrides of `openai`.
@@ -47,13 +47,18 @@ final class CodexTransportSettings {
   /// Optional executable override supports isolated compatibility checks without changing PATH.
   private let executableURL: URL?
 
+  /// 保存逐模型窗口和接管前的配置；验证时可传入独立的偏好容器。
+  private let defaults: UserDefaults
+
   /// Chooses the same user configuration directory as Codex without reading authentication tokens.
-  init(homeURL: URL? = nil, executableURL: URL? = nil) {
+  /// defaults 用于保存目录覆盖的归属信息，不保存任何提供方凭证。
+  init(homeURL: URL? = nil, executableURL: URL? = nil, defaults: UserDefaults = .standard) {
     let configuredHome = ProcessInfo.processInfo.environment["CODEX_HOME"]
     self.homeURL = homeURL ?? configuredHome.flatMap { value in
       value.isEmpty ? nil : URL(fileURLWithPath: value, isDirectory: true)
     } ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex")
     self.executableURL = executableURL
+    self.defaults = defaults
   }
 
   /// Reads current saved settings; opening the settings window never writes the Codex config.
@@ -154,9 +159,8 @@ final class CodexTransportSettings {
       version, config, userConfig)
   }
 
-  /// 按已合并的配置识别提供方。requested 是用户想要的原始窗口，空值表示保留或还原公司默认值。
-  /// 只在公司模式下覆盖，记录缺省和显式设置的区别，切回个人时仅清理本工具残留的覆盖。
-  func provider(requested: Int?) throws -> ProviderConfiguration {
+  /// 根据生效配置识别提供方。edit 为空时读取状态并补回已保存的公司覆盖，否则只编辑指定模型。
+  func provider(edit: AgentPlanWindowEdit? = nil) throws -> ProviderConfiguration {
     try withSession { session in
       let stamp = ProviderConfiguration.stamp(homeURL)
       let before = try inspect(session)
@@ -167,89 +171,151 @@ final class CodexTransportSettings {
       let model = before.config["model"] as? String
       let isPlan = id == "arkcli-agent-plan"
       let path = before.snapshot.configPath
-      let defaults = UserDefaults.standard
-      let overlayKey = "agentPlan.override." + path
+      let stateKey = "agentPlan.modelWindows." + path
+      let previous = defaults.dictionary(forKey: stateKey) ?? [:]
       let personalKey = "agentPlan.personalWindow." + path
+      let personalCatalogKey = "agentPlan.personalCatalog." + path
       let windowKey = "model_context_window"
+      let catalogKey = "model_catalog_json"
       let current = before.user[windowKey] as? Int
-      let stored = defaults.dictionary(forKey: overlayKey) as? [String: Int]
-      let owned = stored != nil && current == stored?["written"]
-      let base = owned ? stored?["original"] : current
-      var updated = false
+      let catalogPath = before.config[catalogKey] as? String
+      let userCatalogPath = before.user[catalogKey] as? String
+      let overlayURL = homeURL.appendingPathComponent("codex-quota/agent-plan.models.json")
+      let ownsCatalog = catalogPath == overlayURL.path && userCatalogPath == catalogPath
       let supported = isPlan
         ? ((before.config["profile"] as? String ?? "").isEmpty
           && before.user["model_provider"] as? String == id && !(model ?? "").isEmpty)
         : before.snapshot.mode != nil && before.snapshot.restriction == nil
-      if supported {
-        let target: Int?
-        if isPlan {
-          target = requested ?? base
-        } else if owned {
-          target = defaults.object(forKey: personalKey) as? Int
-        } else {
-          target = current
+      var source: URL?
+      var models: [AgentPlanModelWindow] = []
+      var issue: String?
+      var updated = false
+
+      /// 保存窗口和目录两个字段，并回查提供方和生效值；不刷新正在运行的会话。
+      func save(window: Int?, catalog: String?) throws {
+        let values: [(String, Any)] = [
+          (windowKey, window.map { $0 as Any } ?? NSNull()),
+          (catalogKey, catalog.map { $0 as Any } ?? NSNull()),
+        ]
+        let edits: [[String: Any]] = values.compactMap { key, value in
+          if key == windowKey && window == current { return nil }
+          if key == catalogKey && catalog == userCatalogPath { return nil }
+          return ["keyPath": key, "value": value, "mergeStrategy": "replace"]
         }
-        if target != current {
-          let value: Any = target.map { NSNumber(value: $0) as Any } ?? NSNull()
-          let edit: [String: Any] = [
-            "keyPath": windowKey, "value": value, "mergeStrategy": "replace",
-          ]
+        if !edits.isEmpty {
           let result = try session.call(method: "config/batchWrite", params: [
-            "edits": [edit], "filePath": path, "expectedVersion": before.version,
+            "edits": edits, "filePath": path, "expectedVersion": before.version,
             "reloadUserConfig": false,
           ])
           guard result["status"] as? String == "ok" else {
             throw CodexQuotaError.transport("上下文窗口写入失败")
           }
-          if isPlan, let requested {
-            var entry = ["written": requested]
-            entry["original"] = base
-            defaults.set(entry, forKey: overlayKey)
-          }
           let after = try inspect(session)
-          guard after.user[windowKey] as? Int == target,
+          guard after.config[windowKey] as? Int == window,
+            after.config[catalogKey] as? String == catalog,
             (after.config["model_provider"] as? String ?? "openai") == id
           else { throw CodexQuotaError.transport("上下文配置已变化，请重新读取") }
           updated = true
         }
-        if !isPlan { defaults.set(target, forKey: personalKey) }
-        if !isPlan || requested == nil || target == base { defaults.removeObject(forKey: overlayKey) }
       }
-      // 只为设置页补全原始窗口。公司自定义值由偏好单独显示，不能把回显值写回配置。
-      let explicitWindow = owned
-        ? (isPlan ? base : defaults.object(forKey: personalKey) as? Int)
-        : (before.config[windowKey] as? Int ?? current)
-      let original = explicitWindow ?? catalogWindow(
-        model: model, path: before.config["model_catalog_json"] as? String, provider: id)
-      return ProviderConfiguration(
-        home: homeURL, stamp: updated ? ProviderConfiguration.stamp(homeURL) : stamp, provider: id,
-        isSupported: supported, originalWindow: original, changedWindow: updated)
-    }
-  }
 
-  /// 按 model 精确匹配模型目录的原始 context_window，避免把最大值或扣除预留后的有效值填入输入框。
-  /// path 指向当前配置的模型目录；只有 provider 属于个人订阅且未指定目录时才回退到桌面缓存。
-  private func catalogWindow(model: String?, path: String?, provider: String) -> Int? {
-    guard let model, !model.isEmpty else { return nil }
-    let catalogs: [URL]
-    if let path, !path.isEmpty {
-      catalogs = [URL(fileURLWithPath: (path as NSString).expandingTildeInPath, relativeTo: homeURL)]
-    } else if provider == "openai" || provider == Self.httpProviderID {
-      catalogs = ["models_cache.codex_work_desktop.json", "models_cache.json"]
-        .map { homeURL.appendingPathComponent($0) }
-    } else {
-      return nil
+      if supported && isPlan {
+        let originalPath = ownsCatalog ? previous["source"] as? String : userCatalogPath
+        let originalWindow = ownsCatalog ? previous["globalWindow"] as? Int : current
+        if let originalPath, !originalPath.isEmpty, catalogPath == userCatalogPath,
+          before.config[windowKey] as? Int == current,
+          !ownsCatalog || current == nil
+        {
+          let sourceURL = URL(
+            fileURLWithPath: (originalPath as NSString).expandingTildeInPath, relativeTo: homeURL)
+          source = sourceURL
+          let sourceStamp = ProviderConfiguration.stamp(homeURL, catalog: sourceURL)
+          if let catalog = try? AgentPlanContextCatalog(url: sourceURL) {
+            let personal = AgentPlanContextCatalog.personalDefaults(in: homeURL)
+            let baseline = catalog.windows(globalWindow: originalWindow, overrides: [:], personal: personal)
+            let editable = Dictionary(baseline.map { ($0.slug, $0) }, uniquingKeysWith: { first, _ in first })
+            var overrides = (previous["windows"] as? [String: Int] ?? [:]).filter { slug, value in
+              guard let item = editable[slug] else { return false }
+              return value > 0 && value <= (item.maximum ?? Int(Int32.max))
+            }
+            if let edit {
+              guard let item = editable[edit.slug] else {
+                throw CodexQuotaError.transport("当前公司目录已不包含该模型")
+              }
+              switch edit.target {
+              case .custom(let value):
+                guard value > 0 && value <= (item.maximum ?? Int(Int32.max)) else {
+                  throw CodexQuotaError.transport("请输入不超过该模型上限的正整数")
+                }
+                overrides[edit.slug] = value
+              case .personalDefault:
+                guard let value = item.resettableWindow else {
+                  throw CodexQuotaError.transport("没有可用的个人 Codex 默认窗口")
+                }
+                overrides[edit.slug] = value
+              case .companyDefault:
+                overrides.removeValue(forKey: edit.slug)
+              }
+            }
+            guard sourceStamp == ProviderConfiguration.stamp(homeURL, catalog: sourceURL) else {
+              throw CodexQuotaError.transport("模型目录正在变化，请稍后重试")
+            }
+            if overrides.isEmpty {
+              if ownsCatalog { try save(window: originalWindow, catalog: originalPath) }
+            } else {
+              let data = try catalog.data(globalWindow: originalWindow, overrides: overrides)
+              if (try? Data(contentsOf: overlayURL)) != data {
+                try FileManager.default.createDirectory(
+                  at: overlayURL.deletingLastPathComponent(), withIntermediateDirectories: true,
+                  attributes: [.posixPermissions: 0o700])
+                try data.write(to: overlayURL, options: .atomic)
+                updated = ownsCatalog
+              }
+              if !ownsCatalog {
+                var state: [String: Any] = ["source": originalPath, "windows": overrides]
+                state["globalWindow"] = originalWindow
+                defaults.set(state, forKey: stateKey)
+                do {
+                  try save(window: nil, catalog: overlayURL.path)
+                } catch {
+                  if ProviderConfiguration.stamp(homeURL) == stamp {
+                    defaults.set(previous, forKey: stateKey)
+                  }
+                  throw error
+                }
+              }
+            }
+            var state: [String: Any] = ["source": originalPath, "windows": overrides]
+            state["globalWindow"] = originalWindow
+            if !overrides.isEmpty || !previous.isEmpty { defaults.set(state, forKey: stateKey) }
+            models = catalog.windows(globalWindow: originalWindow, overrides: overrides, personal: personal)
+          } else {
+            issue = "暂时无法读取公司模型目录"
+          }
+        } else {
+          issue = "公司模型目录或窗口由其他配置管理，请检查 Ark Connector"
+        }
+      } else if supported {
+        let legacyKey = "agentPlan.override." + path
+        let legacy = defaults.dictionary(forKey: legacyKey) as? [String: Int]
+        let ownsLegacyWindow = current != nil && current == legacy?["written"]
+        let personalWindow = ownsLegacyWindow ? defaults.object(forKey: personalKey) as? Int : current
+        let personalCatalog = ownsCatalog ? defaults.string(forKey: personalCatalogKey) : userCatalogPath
+        if ownsCatalog || ownsLegacyWindow {
+          try save(window: personalWindow, catalog: personalCatalog)
+        }
+        defaults.set(personalWindow, forKey: personalKey)
+        defaults.set(personalCatalog, forKey: personalCatalogKey)
+        defaults.removeObject(forKey: legacyKey)
+      }
+      if edit != nil && models.isEmpty {
+        throw CodexQuotaError.transport(issue ?? "请切换到可编辑的 Agent Plan 配置")
+      }
+      return ProviderConfiguration(
+        home: homeURL, stamp: ProviderConfiguration.stamp(homeURL, catalog: source), provider: id,
+        isSupported: supported, model: model, catalog: source, models: models,
+        windowIssue: issue, changedWindow: updated)
     }
-    for url in catalogs {
-      guard let data = try? Data(contentsOf: url, options: .mappedIfSafe),
-        let catalog = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-        let models = catalog["models"] as? [[String: Any]],
-        let item = models.first(where: { $0["slug"] as? String == model }),
-        let window = item["context_window"] as? Int, window > 0
-      else { continue }
-      return window
-    }
-    return nil
   }
 
   /// Accepts only the provider created here; never replaces an unrelated object with the same ID.
