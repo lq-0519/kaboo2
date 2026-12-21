@@ -143,8 +143,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       let todayPercentage = balance.flatMap { balance in
         todayAmount.map { AgentPlanBalance.percentage($0 / balance.total * 100) }
       } ?? "—"
-      let dollarRow = showsTodayUsage ? "\(todayDollars)/\(dollars)" : dollars
-      let percentRow = showsTodayUsage ? "\(todayPercentage)/\(percentage)" : percentage
+      let usageSeparator = "\u{2004}/\u{2004}"
+      let dollarRow = showsTodayUsage ? "\(todayDollars)\(usageSeparator)\(dollars)" : dollars
+      let percentRow = showsTodayUsage ? "\(todayPercentage)\(usageSeparator)\(percentage)" : percentage
       let percentFirst = store.planPercentFirst
       let upper = (store.planError == nil ? "" : "⚠ ") + (percentFirst ? percentRow : dollarRow)
       let lower = percentFirst ? dollarRow : percentRow
