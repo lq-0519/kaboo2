@@ -259,15 +259,16 @@ final class QuotaUsageChartView: NSView {
     hoveredIndex = usage.indices.contains(index) ? index : nil
   }
 
-  /// 根据当前柱位生成两位小时和 USD 总额，未返回数据时使用破折号而不是零。
+  /// 根据当前柱位生成两位小时和 USD 总额，未返回用量时仅在悬停读数中显示 0 USD。
   private func publishHourHover() {
     guard let hoveredIndex, usage.indices.contains(hoveredIndex) else {
       onHourHoverChange?(nil)
       return
     }
     let column = usage[hoveredIndex]
-    let amount = column.amount.map { "\($0 == 0 ? "0" : AgentPlanBalance.dollars($0)) USD" } ?? "—"
-    onHourHoverChange?("\(hourLabel(for: column.date)) · \(amount)")
+    let amount = column.amount ?? 0
+    let displayAmount = amount == 0 ? "0" : AgentPlanBalance.dollars(amount)
+    onHourHoverChange?("\(hourLabel(for: column.date)) · \(displayAmount) USD")
   }
 
   /// 系统切换外观时刷新自绘内容，让网格、柱和文字使用新外观下的语义颜色。
