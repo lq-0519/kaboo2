@@ -58,9 +58,15 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate, NSToo
   /// 应用所选模型输入框里的窗口。
   private let applyPlanWindowButton = NSButton(title: "应用", target: nil, action: nil)
   /// 将所选模型改为个人 Codex 的同模型默认窗口。
-  private let resetPlanWindowButton = NSButton(title: "重置为个人默认", target: nil, action: nil)
-  /// 展示所选模型的重置目标，或说明为什么没有可用的个人默认值。
-  private let planWindowDefault = NSTextField(wrappingLabelWithString: "")
+  private let resetPersonalWindowButton = NSButton(title: "重置为个人默认", target: nil, action: nil)
+  /// 移除所选模型单独保存的窗口，使其恢复到 Agent Plan 默认。
+  private let resetCompanyWindowButton = NSButton(title: "重置为 Agent Plan 默认", target: nil, action: nil)
+  /// 显示个人 Codex 同模型的默认窗口，以及超过公司上限等限制。
+  private let personalWindowDefault = NSTextField(labelWithString: "")
+  /// 显示所选模型移除逐模型覆盖后生效的 Agent Plan 默认窗口。
+  private let companyWindowDefault = NSTextField(labelWithString: "")
+  /// 说明保存的影响范围，或者在没有可编辑模型时显示原因。
+  private let planWindowHint = NSTextField(wrappingLabelWithString: "")
   /// 区分自动回显和用户输入，避免刷新覆盖未提交的数字或误存个人窗口。
   private var planWindowEdited = false
   /// 反馈当前提供方、上下文窗口和配置读取状态。
@@ -572,9 +578,13 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate, NSToo
     planWindow.action = #selector(applyPlanWindow)
     applyPlanWindowButton.target = self
     applyPlanWindowButton.action = #selector(applyPlanWindow)
-    resetPlanWindowButton.target = self
-    resetPlanWindowButton.action = #selector(resetPlanWindow)
-    for button in [applyPlanWindowButton, resetPlanWindowButton] { button.controlSize = .small }
+    resetPersonalWindowButton.target = self
+    resetPersonalWindowButton.action = #selector(resetPersonalWindow)
+    resetCompanyWindowButton.target = self
+    resetCompanyWindowButton.action = #selector(resetCompanyWindow)
+    for button in [applyPlanWindowButton, resetPersonalWindowButton, resetCompanyWindowButton] {
+      button.controlSize = .small
+    }
     let planGrid = settingsGrid(rows: [
       [settingLabel("显示方式"), trailingControls([planDisplayMode])],
       [settingLabel("显示顺序"), trailingControls([planOrder])],
@@ -582,12 +592,11 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate, NSToo
     ])
     let windowGrid = settingsGrid(rows: [
       [settingLabel("模型"), trailingControls([planModels])],
-      [settingLabel("窗口大小（tokens）"),
-        trailingControls([planWindow, applyPlanWindowButton, resetPlanWindowButton])],
+      [settingLabel("窗口大小（tokens）"), trailingControls([planWindow, applyPlanWindowButton])],
     ])
-    let planHint = NSTextField(wrappingLabelWithString:
-      "只修改所选模型的公司窗口，不修改个人设置或压缩阈值配置。输入框留空后点「应用」，可改回公司窗口。保存后等任务结束再重启 Codex。")
-    for label in [planHint, planWindowDefault, planStatus, windowError] {
+    let personalDefaultRow = defaultWindowRow(personalWindowDefault, resetButton: resetPersonalWindowButton)
+    let companyDefaultRow = defaultWindowRow(companyWindowDefault, resetButton: resetCompanyWindowButton)
+    for label in [planWindowHint, personalWindowDefault, companyWindowDefault, planStatus, windowError] {
       label.font = .systemFont(ofSize: 11)
       label.textColor = .secondaryLabelColor
     }
@@ -614,7 +623,9 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate, NSToo
     ])
     addPage("Agent Plan", symbol: "building.2", sections: [
       section("菜单栏与刷新", rows: [planGrid]),
-      section("上下文窗口", rows: [windowGrid, planWindowDefault, windowError, planHint]),
+      section("上下文窗口", rows: [
+        windowGrid, personalDefaultRow, companyDefaultRow, windowError, planWindowHint,
+      ]),
       section("当前状态", rows: [planStatus]),
     ])
     addPage("重置卡", symbol: "creditcard", sections: [
@@ -816,16 +827,18 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate, NSToo
     planModels.isEnabled = editable
     planWindow.isEnabled = editable
     applyPlanWindowButton.isEnabled = editable
-    resetPlanWindowButton.isEnabled = editable && selected?.resettableWindow != nil
-    if let value = selected?.resettableWindow {
-      planWindowDefault.stringValue = "个人 Codex 默认：\(value) tokens"
-    } else if selected?.personalDefault != nil {
-      planWindowDefault.stringValue = "个人默认窗口超过公司模型上限，不能重置。"
-    } else if selected != nil {
-      planWindowDefault.stringValue = "个人 Codex 未提供同 ID 模型的默认窗口，可手动设置。"
-    } else {
-      planWindowDefault.stringValue = route.config?.windowIssue ?? "切换到 Agent Plan 后选择模型。"
-    }
+    resetPersonalWindowButton.isEnabled = editable && selected?.resettableWindow != nil
+    resetCompanyWindowButton.isEnabled = editable
+    let unavailable = selected == nil ? "—" : "未提供"
+    let personalDefault = selected?.personalDefault.map { "\($0) tokens" } ?? unavailable
+    let personalRestriction = selected?.personalDefault != nil && selected?.resettableWindow == nil
+      ? "（超过模型上限）" : ""
+    personalWindowDefault.stringValue = "个人 Codex 默认：\(personalDefault)\(personalRestriction)"
+    let companyDefault = selected?.companyDefault.map { "\($0) tokens" } ?? unavailable
+    companyWindowDefault.stringValue = "Agent Plan 默认：\(companyDefault)"
+    planWindowHint.stringValue = selected == nil
+      ? (route.config?.windowIssue ?? "切换到 Agent Plan 后选择模型。")
+      : "只修改所选模型的 Agent Plan 窗口，不修改个人设置或压缩阈值。配置变更后会等当前任务结束再重启 Codex。"
     var messages = [route.summary]
     if let selected, let value = selected.window {
       let source = selected.isOverridden ? "单独设置" : "公司配置"
@@ -879,9 +892,15 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate, NSToo
   }
 
   /// 一键将所选公司模型改为它在个人 Codex 中的默认窗口。
-  @objc private func resetPlanWindow() {
+  @objc private func resetPersonalWindow() {
     guard let model = selectedPlanModel, model.resettableWindow != nil else { return }
     submitPlanWindow(.personalDefault, for: model)
+  }
+
+  /// 清除所选模型的逐模型覆盖，恢复原有 Agent Plan 窗口，不影响其他模型。
+  @objc private func resetCompanyWindow() {
+    guard let model = selectedPlanModel else { return }
+    submitPlanWindow(.companyDefault, for: model)
   }
 
   /// 将 target 提交给协调器，只根据实际回读结果显示 model 的新窗口。
@@ -1323,6 +1342,15 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate, NSToo
     label.font = .systemFont(ofSize: 13)
     label.textColor = .labelColor
     return label
+  }
+
+  /// 将默认值文案 label 与对应操作 resetButton 放在同一行，按钮靠右对齐。
+  private func defaultWindowRow(_ label: NSTextField, resetButton: NSButton) -> NSStackView {
+    let row = NSStackView(views: [label, NSView(), resetButton])
+    row.orientation = .horizontal
+    row.alignment = .centerY
+    row.spacing = 8
+    return row
   }
 
   /// Creates a right-aligned horizontal control group for one settings row.

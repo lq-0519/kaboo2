@@ -8,6 +8,8 @@ struct AgentPlanModelWindow: Equatable {
   let name: String
   /// 快照中此模型当前配置的原始窗口，未扣除 Codex 的预留比例。
   let window: Int?
+  /// 撤销逐模型覆盖后生效的 Agent Plan 窗口，包含原有全局设置，不受当前覆盖值影响。
+  let companyDefault: Int?
   /// 公司目录声明的窗口上限，用于拒绝会被 Codex 截断的输入。
   let maximum: Int?
   /// 个人 Codex 同 ID 模型的原始默认窗口；没有对应条目时为空。
@@ -71,7 +73,8 @@ struct AgentPlanContextCatalog {
     return windows
   }
 
-  /// 以 globalWindow 还原原先的全局覆盖行为，再叠加 overrides（按模型 ID）；personal 只用于重置提示。
+  /// 按 globalWindow 计算公司默认窗口，再叠加按模型 ID 存储的 overrides 得到当前窗口。
+  /// personal 提供同 ID 的个人默认窗口，只用于展示和重置，不影响公司默认值。
   func windows(globalWindow: Int?, overrides: [String: Int], personal: [String: Int])
     -> [AgentPlanModelWindow]
   {
@@ -79,9 +82,10 @@ struct AgentPlanContextCatalog {
       guard let slug = entry["slug"] as? String, !slug.isEmpty,
         (entry["visibility"] as? String ?? "list") == "list"
       else { return nil }
+      let companyDefault = Self.baseWindow(entry, globalWindow: globalWindow)
       return AgentPlanModelWindow(
         slug: slug, name: entry["display_name"] as? String ?? slug,
-        window: overrides[slug] ?? Self.baseWindow(entry, globalWindow: globalWindow),
+        window: overrides[slug] ?? companyDefault, companyDefault: companyDefault,
         maximum: entry["max_context_window"] as? Int,
         personalDefault: personal[slug], isOverridden: overrides[slug] != nil)
     }
