@@ -98,7 +98,6 @@ final class AgentPlanView: NSStackView {
     status.stringValue = [label, store.planError ?? (trend?.partial == true ? "今日仍在统计" : nil)]
       .compactMap { $0 }.joined(separator: " · ")
     localDetails.update(
-      snapshot: store.planLocalSnapshot, hourlyUsage: hours, dailyUsage: trend?.days ?? [],
-      loading: store.planLocalLoading, error: store.planLocalError)
+      snapshot: store.planLocalSnapshot, loading: store.planLocalLoading, error: store.planLocalError)
   }
 }

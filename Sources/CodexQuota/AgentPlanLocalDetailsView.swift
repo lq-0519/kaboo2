@@ -1,6 +1,6 @@
 import AppKit
 
-/// Agent Plan 的可折叠本机详情，展示模型 Token、估算金额和任务表现。
+/// Agent Plan 的可折叠本机详情，展示模型 Token 和任务表现。
 final class AgentPlanLocalDetailsView: NSStackView {
   /// 告知面板按内容调整高度；参数为真时还需要异步刷新本机记录。
   var onChange: ((Bool) -> Void)?
@@ -23,10 +23,6 @@ final class AgentPlanLocalDetailsView: NSStackView {
   private let rows = NSStackView()
   /// 保存上次汇总，避免无关的面板更新触发重复布局。
   private var snapshot: AgentPlanLocalSnapshot?
-  /// 最近 12 小时的席位金额，用于估算同一小时内各模型的用量金额。
-  private var hourlyUsage: [UsageColumn] = []
-  /// 最近 7 天的席位金额，用于估算同一自然日内各模型的用量金额。
-  private var dailyUsage: [UsageColumn] = []
   /// 只在需要读取本机记录时显示加载提示。
   private var loading = false
   /// 读取失败时保留最近汇总，并在本区提示。
@@ -82,26 +78,17 @@ final class AgentPlanLocalDetailsView: NSStackView {
   /// 详情通过代码创建，不从归档恢复。
   required init?(coder: NSCoder) { fatalError("不支持归档初始化") }
 
-  /// 仅在汇总、估算数据或加载状态变化时重绘已展开的本机详情。
+  /// 仅在本机汇总、加载或错误状态变化时重绘已展开的详情。
   /// - Parameters:
   ///   - snapshot: 当前可用的两个时段汇总；首次读取前为空。
-  ///   - hourlyUsage: 图表使用的小时席位金额，缺失的时段不参与估算。
-  ///   - dailyUsage: 图表使用的自然日席位金额，缺失的时段不参与估算。
   ///   - loading: 后台是否正在扫描本机日志。
   ///   - error: 本机读取错误，可能与已有汇总同时存在。
-  func update(
-    snapshot: AgentPlanLocalSnapshot?, hourlyUsage: [UsageColumn], dailyUsage: [UsageColumn],
-    loading: Bool, error: String?
-  ) {
-    let statsChanged = self.snapshot != snapshot || self.loading != loading || self.error != error
-    let usageChanged = self.hourlyUsage != hourlyUsage || self.dailyUsage != dailyUsage
-    guard statsChanged || usageChanged else { return }
+  func update(snapshot: AgentPlanLocalSnapshot?, loading: Bool, error: String?) {
+    guard self.snapshot != snapshot || self.loading != loading || self.error != error else { return }
     self.snapshot = snapshot
-    self.hourlyUsage = hourlyUsage
-    self.dailyUsage = dailyUsage
     self.loading = loading
     self.error = error
-    if expanded && (statsChanged || tab.selectedSegment == 0) { renderRows() }
+    if expanded { renderRows() }
   }
 
   /// 展开时读取本机记录，收起时不启动新查询；两种情况下都让面板重新布局。
@@ -132,17 +119,16 @@ final class AgentPlanLocalDetailsView: NSStackView {
     onChange?(false)
   }
 
-  /// 根据选择绘制本机统计，金额只使用同一时间范围的席位用量。
+  /// 根据选择绘制本机模型用量或任务表现。
   private func renderRows() {
     for item in rows.arrangedSubviews {
       rows.removeArrangedSubview(item)
       item.removeFromSuperview()
     }
     if let snapshot {
-      let isDaily = range.selectedSegment == 1
-      let period = isDaily ? snapshot.daily : snapshot.hourly
+      let period = range.selectedSegment == 1 ? snapshot.daily : snapshot.hourly
       if tab.selectedSegment == 0 {
-        renderModels(period.models, estimates: period.estimatedUSD(using: isDaily ? dailyUsage : hourlyUsage))
+        renderModels(period.models)
       } else {
         renderTasks(period.tasks)
       }
@@ -153,11 +139,9 @@ final class AgentPlanLocalDetailsView: NSStackView {
     }
   }
 
-  /// 按总 Token 排序显示模型用量和估算金额，仍可展开查看 Token 明细。
-  /// - Parameters:
-  ///   - models: 此时段按模型汇总的用量，不含归属不明的事件。
-  ///   - estimates: 有匹配席位用量的模型估算金额，缺失时不显示为零。
-  private func renderModels(_ models: [String: AgentPlanLocalTokens], estimates: [String: AgentPlanLocalCostEstimate]) {
+  /// 按总 Token 排序显示各模型用量和占比，仍可展开查看 Token 明细。
+  /// - Parameter models: 此时段按模型汇总的用量，不含归属不明的事件。
+  private func renderModels(_ models: [String: AgentPlanLocalTokens]) {
     guard !models.isEmpty else {
       add(note("这个时段暂无可确认的模型用量"))
       return
@@ -175,14 +159,7 @@ final class AgentPlanLocalDetailsView: NSStackView {
       button.cell?.lineBreakMode = .byTruncatingTail
       button.toolTip = model
       let share = String(format: "%.1f%%", total > 0 ? Double(tokens.total) / total * 100 : 0)
-      let estimate = estimates[model]
-      let amount = estimate.map {
-        "≈ \(AgentPlanBalance.dollars($0.amount)) USD\($0.partial ? "（部分）" : "")"
-      } ?? "暂无 USD 估算"
-      let values = "\(formatTokens(tokens.total)) Token · \(share) · \(amount)"
-      let tooltip = "按同一时段的席位 USD 和本机 Token 占比分摊，非实际账单。"
-        + "席位金额可能含其他设备用量，模型单价、缓存和结算延迟也会影响估算。"
-      add(row(button, values, tooltip: tooltip))
+      add(row(button, "\(formatTokens(tokens.total)) Token · \(share)"))
       if selectedModel == model {
         let rate = tokens.input > 0 && tokens.cacheHit <= tokens.input
           ? String(format: "（%.1f%%）", Double(tokens.cacheHit) / Double(tokens.input) * 100) : ""
@@ -227,12 +204,10 @@ final class AgentPlanLocalDetailsView: NSStackView {
   /// - Parameters:
   ///   - title: 左侧标签或可点的模型按钮。
   ///   - value: 已格式化的右侧单行数值。
-  ///   - tooltip: 鼠标停在数值上时显示的说明，未提供时不显示。
-  private func row(_ title: NSView, _ value: String, tooltip: String? = nil) -> NSStackView {
+  private func row(_ title: NSView, _ value: String) -> NSStackView {
     let label = NSTextField(labelWithString: value)
     label.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
     label.textColor = QuotaPopoverColors.primaryText
-    label.toolTip = tooltip
     label.setContentCompressionResistancePriority(.required, for: .horizontal)
     title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     let stack = NSStackView(views: [title, NSView(), label])
@@ -240,7 +215,7 @@ final class AgentPlanLocalDetailsView: NSStackView {
     return stack
   }
 
-  /// 压缩较大的 Token 数，避免金额和百分比在窄面板挤占位置。
+  /// 压缩较大的 Token 数，为百分比和模型名称留出空间。
   /// - Parameter value: Codex 汇总的非负 Token 计数。
   private func formatTokens(_ value: Int64) -> String {
     if value >= 1_000_000_000 { return String(format: "%.1fB", Double(value) / 1_000_000_000) }
