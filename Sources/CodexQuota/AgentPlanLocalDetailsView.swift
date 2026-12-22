@@ -172,22 +172,17 @@ final class AgentPlanLocalDetailsView: NSStackView {
       button.bezelStyle = .accessoryBarAction
       button.controlSize = .small
       button.refusesFirstResponder = true
+      button.cell?.lineBreakMode = .byTruncatingTail
       button.toolTip = model
       let share = String(format: "%.1f%%", total > 0 ? Double(tokens.total) / total * 100 : 0)
       let estimate = estimates[model]
       let amount = estimate.map {
         "≈ \(AgentPlanBalance.dollars($0.amount)) USD\($0.partial ? "（部分）" : "")"
       } ?? "暂无 USD 估算"
-      let values = NSStackView(views: [
-        valueLabel(amount),
-        valueLabel("\(formatTokens(tokens.total)) Token · \(share)", secondary: true),
-      ])
-      values.orientation = .vertical
-      values.alignment = .trailing
-      values.spacing = 1
-      values.toolTip = "按同一时段的席位 USD 和本机 Token 占比分摊，非实际账单。"
+      let values = "\(formatTokens(tokens.total)) Token · \(share) · \(amount)"
+      let tooltip = "按同一时段的席位 USD 和本机 Token 占比分摊，非实际账单。"
         + "席位金额可能含其他设备用量，模型单价、缓存和结算延迟也会影响估算。"
-      add(row(button, values))
+      add(row(button, values, tooltip: tooltip))
       if selectedModel == model {
         let rate = tokens.input > 0 && tokens.cacheHit <= tokens.input
           ? String(format: "（%.1f%%）", Double(tokens.cacheHit) / Double(tokens.input) * 100) : ""
@@ -228,33 +223,19 @@ final class AgentPlanLocalDetailsView: NSStackView {
     return label
   }
 
-  /// 将标签和单行数值排在同一行。
+  /// 将标题和数值排在同一行，空间不足时优先保留完整数值。
   /// - Parameters:
   ///   - title: 左侧标签或可点的模型按钮。
-  ///   - value: 已按单位格式化的简短数值。
-  private func row(_ title: NSView, _ value: String) -> NSStackView {
-    row(title, valueLabel(value))
-  }
-
-  /// 创建不被模型名挤压的数值标签，用等宽数字对齐金额和计数。
-  /// - Parameters:
-  ///   - text: 已格式化的金额、百分比或计数。
-  ///   - secondary: 为真时使用次级样式，避免 Token 和 USD 争抢视觉焦点。
-  private func valueLabel(_ text: String, secondary: Bool = false) -> NSTextField {
-    let label = NSTextField(labelWithString: text)
-    label.font = .monospacedDigitSystemFont(ofSize: 11, weight: secondary ? .regular : .medium)
-    label.textColor = secondary ? QuotaPopoverColors.secondaryText : QuotaPopoverColors.primaryText
+  ///   - value: 已格式化的右侧单行数值。
+  ///   - tooltip: 鼠标停在数值上时显示的说明，未提供时不显示。
+  private func row(_ title: NSView, _ value: String, tooltip: String? = nil) -> NSStackView {
+    let label = NSTextField(labelWithString: value)
+    label.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
+    label.textColor = QuotaPopoverColors.primaryText
+    label.toolTip = tooltip
     label.setContentCompressionResistancePriority(.required, for: .horizontal)
-    return label
-  }
-
-  /// 把主要标签和数值视图放入同一行，优先保留完整的数值。
-  /// - Parameters:
-  ///   - title: 左侧标签或可点的模型按钮。
-  ///   - values: 右侧的单个数值或多行数值组。
-  private func row(_ title: NSView, _ values: NSView) -> NSStackView {
     title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-    let stack = NSStackView(views: [title, NSView(), values])
+    let stack = NSStackView(views: [title, NSView(), label])
     stack.alignment = .centerY
     return stack
   }
