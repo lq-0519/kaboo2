@@ -12,6 +12,8 @@ struct AgentPlanModelWindow: Equatable {
   let companyDefault: Int?
   /// 公司目录声明的窗口上限，用于拒绝会被 Codex 截断的输入。
   let maximum: Int?
+  /// 本机公司模型目录声明的输入类型，不代表服务端实时可用性。
+  let inputModalities: [String]
   /// 个人 Codex 同 ID 模型的原始默认窗口；没有对应条目时为空。
   let personalDefault: Int?
   /// 该模型是否有本工具单独保存的窗口。
@@ -87,6 +89,7 @@ struct AgentPlanContextCatalog {
         slug: slug, name: entry["display_name"] as? String ?? slug,
         window: overrides[slug] ?? companyDefault, companyDefault: companyDefault,
         maximum: entry["max_context_window"] as? Int,
+        inputModalities: entry["input_modalities"] as? [String] ?? [],
         personalDefault: personal[slug], isOverridden: overrides[slug] != nil)
     }
   }

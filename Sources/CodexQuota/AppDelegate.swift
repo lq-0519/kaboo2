@@ -29,6 +29,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     controller.onOpenSettings = { [weak self] in
       self?.openSettings()
     }
+    controller.onOpenAgentPlanSettings = { [weak self] in
+      self?.openSettings(agentPlan: true)
+    }
+    controller.onContentChange = { [weak self] in self?.renderVisiblePopover() }
     return QuotaPanel(controller: controller)
   }()
 
@@ -272,10 +276,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
   }
 
-  /// 先收起额度面板，再由设置窗口接管键盘焦点。
-  private func openSettings() {
+  /// 先收起额度面板，再由设置窗口接管键盘焦点。agentPlan 为真时直达公司模型目录。
+  private func openSettings(agentPlan: Bool = false) {
     dismissPanel()
-    settingsWindowController.present()
+    settingsWindowController.present(agentPlan: agentPlan)
   }
 
   /// 再次点击菜单栏按钮时收起面板，首次打开时仅置前并保持按钮高亮。

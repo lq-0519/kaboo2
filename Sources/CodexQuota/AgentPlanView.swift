@@ -24,6 +24,8 @@ final class AgentPlanView: NSStackView {
   private let booster = NSTextField(labelWithString: "")
   /// 区分余额更新时间、统计延迟和查询错误。
   private let status = NSTextField(wrappingLabelWithString: "")
+  /// 放在原有席位统计之后，折叠时只保留本机详情和目录的入口。
+  let localDetails = AgentPlanLocalDetailsView(frame: .zero)
   /// 倒计时每秒更新，无需重复调用员工版命令。
   private var reset: Date?
 
@@ -60,12 +62,14 @@ final class AgentPlanView: NSStackView {
     for row in [header, hourlyHeader, footer, amount] { row.alignment = .firstBaseline }
     for item: NSView in [
       header, hourlyHeader, hourlyChart, chart, footer, amount, progress, used, countdown, booster, status,
+      localDetails,
     ] {
       addArrangedSubview(item)
       item.widthAnchor.constraint(equalTo: widthAnchor).isActive = true
     }
     setCustomSpacing(12, after: hourlyChart)
     setCustomSpacing(12, after: footer)
+    setCustomSpacing(10, after: status)
     hourlyChart.heightAnchor.constraint(equalToConstant: 84).isActive = true
     chart.heightAnchor.constraint(equalToConstant: 105).isActive = true
     progress.heightAnchor.constraint(equalToConstant: 6).isActive = true
@@ -100,6 +104,8 @@ final class AgentPlanView: NSStackView {
     let label = DisplayFormatter.freshness(balance?.fetchedAt)
     status.stringValue = [label, store.planError ?? (trend?.partial == true ? "今日仍在统计" : nil)]
       .compactMap { $0 }.joined(separator: " · ")
+    localDetails.update(
+      snapshot: store.planLocalSnapshot, loading: store.planLocalLoading, error: store.planLocalError)
   }
 
   /// 单独刷新公司套餐倒计时，跨月后等待服务端的新余额。

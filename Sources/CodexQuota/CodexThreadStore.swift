@@ -48,7 +48,7 @@ private final class ThreadDatabase {
   }
 }
 
-/// 仅读取运行中会话的提供方，不读取消息正文或修改会话记录。
+/// 只读查询 Codex 会话索引，用于运行状态和 Agent Plan 本机统计。
 enum CodexThreadStore {
   /// 桌面进程启动后正在运行的聊天类型，供菜单栏判断并行用量和延后退出。
   struct Activity: Equatable {
@@ -80,5 +80,54 @@ enum CodexThreadStore {
       }
     }
     return activity
+  }
+
+  /// 查找当前仍标为 Agent Plan 且在统计期有活动的本机日志，并读取轮次起点和执行状态。
+  /// - Parameters:
+  ///   - home: 当前 Codex 配置主目录，仅接受其会话和归档目录中的日志。
+  ///   - since: 最早统计时刻，保留跨过此时刻且尚未完成或刚完成的轮次。
+  static func agentPlanSources(home: URL, since: Date) throws -> [AgentPlanLocalSource] {
+    let state = try ThreadDatabase(home.appendingPathComponent("state_5.sqlite"))
+    let history = try ThreadDatabase(home.appendingPathComponent("thread_history_1.sqlite"))
+    let after = String(Int(since.timeIntervalSince1970))
+    let candidates = try state.query("""
+      SELECT id,          -- 会话 ID
+             rollout_path -- 本机 JSONL 路径
+      FROM threads
+      WHERE model_provider = 'arkcli-agent-plan' AND updated_at >= CAST(? AS INTEGER)
+      ORDER BY id
+      """, [after])
+    let roots = ["sessions", "archived_sessions"].map {
+      home.appendingPathComponent($0, isDirectory: true).resolvingSymlinksInPath().path + "/"
+    }
+    return try candidates.compactMap { row in
+      guard let id = row[0] else { return nil }
+      let file = row[1].flatMap { path -> URL? in
+        guard path.hasPrefix("/") else { return nil }
+        let file = URL(fileURLWithPath: path).resolvingSymlinksInPath()
+        return file.pathExtension == "jsonl" && roots.contains(where: { file.path.hasPrefix($0) }) ? file : nil
+      }
+      let turns = try history.query("""
+        SELECT turn_id,             -- 轮次 ID
+               root_turn_id,        -- 主轮次 ID
+               started_at,          -- 开始时间（Unix 秒）
+               status,              -- 执行状态
+               duration_ms,         -- 整轮耗时（毫秒）
+               rollout_ordinal,     -- 轮次起点的日志序号
+               rollout_byte_offset -- 轮次起点的日志字节偏移
+        FROM thread_turns
+        WHERE thread_id = ? AND
+          (started_at >= CAST(? AS INTEGER) OR completed_at >= CAST(? AS INTEGER) OR status = 'inProgress')
+        """, [id, after, after])
+      return AgentPlanLocalSource(id: id, file: file, turns: turns.compactMap { turn in
+        guard let key = turn[0], let start = turn[2].flatMap(Double.init), start.isFinite,
+          let status = turn[3], let ordinal = turn[5].flatMap(Int64.init), ordinal >= 0,
+          let offset = turn[6].flatMap(Int64.init), offset >= 0
+        else { return nil }
+        return AgentPlanLocalTurn(
+          id: key, root: turn[1], started: Date(timeIntervalSince1970: start), status: status,
+          duration: turn[4].flatMap(Int64.init), ordinal: ordinal, offset: offset)
+      })
+    }
   }
 }

@@ -92,6 +92,10 @@ final class PopoverViewController: NSViewController {
 
   /// Callback supplied by the app delegate to open the retained settings window.
   var onOpenSettings: (() -> Void)?
+  /// 从本机详情打开设置中的 Agent Plan 模型目录。
+  var onOpenAgentPlanSettings: (() -> Void)?
+  /// 展开或切换本机统计后让窗口重新计算高度，保留当前滚动位置。
+  var onContentChange: (() -> Void)?
 
   /// Creates a popover bound to one long-lived application store.
   init(store: CodexQuotaStore) {
@@ -108,6 +112,12 @@ final class PopoverViewController: NSViewController {
   /// Builds the scrollable, full-width data surface with no nested page cards.
   override func loadView() {
     view = PopoverTintView(frame: NSRect(x: 0, y: 0, width: 380, height: 600))
+    planView.localDetails.openCatalog = { [weak self] in self?.onOpenAgentPlanSettings?() }
+    planView.localDetails.onChange = { [weak self] shouldRefresh in
+      guard let self else { return }
+      if shouldRefresh { self.store.refreshPlanLocalStats() }
+      self.onContentChange?()
+    }
 
     scrollView.translatesAutoresizingMaskIntoConstraints = false
     scrollView.drawsBackground = false
@@ -250,6 +260,7 @@ final class PopoverViewController: NSViewController {
   /// 面板反复显示时内容视图始终挂在窗口上，因此由面板显式通知显示和隐藏。
   func panelDidShow() {
     store.refreshCreditsIfStale()
+    if planView.localDetails.expanded { store.refreshPlanLocalStats() }
     startCountdownTimer()
   }
 
@@ -427,6 +438,7 @@ final class PopoverViewController: NSViewController {
   /// Handles the icon-only manual refresh command.
   @objc private func refreshClicked() {
     store.refreshAll()
+    if planView.localDetails.expanded { store.refreshPlanLocalStats() }
   }
 
   /// Handles the icon-only settings command through the app delegate callback.
@@ -441,7 +453,7 @@ final class PopoverViewController: NSViewController {
 }
 
 /// 允许面板处于后台时直接操作刷新、设置和退出按钮。
-private final class PanelActionButton: NSButton {
+final class PanelActionButton: NSButton {
   /// 直接处理首次鼠标事件 event，无需先点击一次激活窗口。
   override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }

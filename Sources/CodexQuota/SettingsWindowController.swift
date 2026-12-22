@@ -25,9 +25,10 @@ final class SettingsWindowController: NSWindowController {
     fatalError("init(coder:) is not supported")
   }
 
-  /// Brings the retained settings window to the active desktop and refreshes system state.
-  func present() {
+  /// 显示设置并交接键盘焦点。agentPlan 为真时直接展示公司模型目录所在的设置页。
+  func present(agentPlan: Bool = false) {
     showWindow(nil)
+    if agentPlan { (window?.contentViewController as? SettingsViewController)?.selectAgentPlanPage() }
     window?.center()
     window?.makeKeyAndOrderFront(nil)
     NSApp.activate(ignoringOtherApps: true)
@@ -71,6 +72,8 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate, NSToo
   private var planWindowEdited = false
   /// 反馈当前提供方、上下文窗口和配置读取状态。
   private let planStatus = NSTextField(wrappingLabelWithString: "")
+  /// 本机默认模型和当前选中模型的只读规格，不把本机别名当服务端实际路由。
+  private let planCatalogInfo = NSTextField(wrappingLabelWithString: "")
   /// 输入错误仅在设置内展示，不影响已有的上下文选择。
   private let windowError = NSTextField(wrappingLabelWithString: "")
 
@@ -596,7 +599,7 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate, NSToo
     ])
     let personalDefaultRow = defaultWindowRow(personalWindowDefault, resetButton: resetPersonalWindowButton)
     let companyDefaultRow = defaultWindowRow(companyWindowDefault, resetButton: resetCompanyWindowButton)
-    for label in [planWindowHint, personalWindowDefault, companyWindowDefault, planStatus, windowError] {
+    for label in [planWindowHint, personalWindowDefault, companyWindowDefault, planStatus, planCatalogInfo, windowError] {
       label.font = .systemFont(ofSize: 11)
       label.textColor = .secondaryLabelColor
     }
@@ -623,6 +626,7 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate, NSToo
     ])
     addPage("Agent Plan", symbol: "building.2", sections: [
       section("菜单栏与刷新", rows: [planGrid]),
+      section("本机模型目录", rows: [planCatalogInfo]),
       section("上下文窗口", rows: [
         windowGrid, personalDefaultRow, companyDefaultRow, windowError, planWindowHint,
       ]),
@@ -839,6 +843,21 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate, NSToo
     planWindowHint.stringValue = selected == nil
       ? (route.config?.windowIssue ?? "切换到 Agent Plan 后选择模型。")
       : "只修改所选模型的 Agent Plan 窗口，不修改个人设置或压缩阈值。配置变更后会等当前任务结束再重启 Codex。"
+    if let config = route.config, config.isPlan {
+      let model = config.model ?? "未设置"
+      var details = ["本机默认：\(model) · 可选 \(models.count) 个模型"]
+      if model == "ark-code-latest" {
+        details.append("服务端实际路由目标未查询")
+      }
+      if let selected {
+        let limit = selected.maximum.map { "\($0) tokens" } ?? "未提供"
+        let modalities = selected.inputModalities.isEmpty ? "未提供" : selected.inputModalities.joined(separator: " / ")
+        details.append("所选模型上限：\(limit) · 输入：\(modalities)")
+      }
+      planCatalogInfo.stringValue = details.joined(separator: "\n")
+    } else {
+      planCatalogInfo.stringValue = "切换到 Agent Plan 后查看本机目录。"
+    }
     var messages = [route.summary]
     if let selected, let value = selected.window {
       let source = selected.isOverridden ? "单独设置" : "公司配置"
@@ -1438,6 +1457,13 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate, NSToo
       return
     }
     tabs.selectTabViewItem(withIdentifier: sender.itemIdentifier.rawValue)
+  }
+
+  /// 从菜单栏详情进入 Agent Plan 页，不保存或变更任何模型设置。
+  func selectAgentPlanPage() {
+    _ = view
+    guard view.window?.makeFirstResponder(nil) != false else { return }
+    tabs.selectTabViewItem(withIdentifier: "Agent Plan")
   }
 
   /// 标签容器 tabView 切换到 item 时同步工具栏选中态和窗口尺寸，也覆盖键盘切页。

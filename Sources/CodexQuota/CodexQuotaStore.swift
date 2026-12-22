@@ -20,6 +20,16 @@ final class CodexQuotaStore {
   private(set) var planHourlyUsage: AgentPlanHourlyUsage?
   /// 仅在公司额度区域展示的查询错误。
   private(set) var planError: String?
+  /// 专用后台队列，避免本机会话扫描阻塞 USD 查询或弹窗布局。
+  private let planLocalQueue = DispatchQueue(label: "com.local.CodexQuota.plan-local", qos: .utility)
+  /// 只在 planLocalQueue 上访问，保存会话日志的增量读入位置。
+  private let planLocalService = AgentPlanLocalStatsService()
+  /// 最近确认的本机统计；更新失败时仍保留上次成功值。
+  private(set) var planLocalSnapshot: AgentPlanLocalSnapshot?
+  /// 正在读本机日志时合并重复触发，不影响菜单栏余额刷新。
+  private(set) var planLocalLoading = false
+  /// 本机数据读取错误，不与席位余额的错误混用。
+  private(set) var planLocalError: String?
   /// 只更新设置中的联动提示，保留输入中的窗口数字。
   var onProviderChange: (() -> Void)?
   /// 公司额度始终显示美元和百分比。沿用旧偏好，把原来单独显示的单位放在上行，默认美元在上。
@@ -369,6 +379,28 @@ final class CodexQuotaStore {
         guard let self, !self.isShuttingDown else { return }
         (self.planBalance, self.planTrend, self.planHourlyUsage, self.planError) = result
         self.planLoading = false
+        self.onChange?()
+      }
+    }
+  }
+
+  /// 展开、重新打开或手动刷新本机详情时才查询，只发布到 Agent Plan 弹窗。
+  func refreshPlanLocalStats() {
+    guard !isShuttingDown, showsAgentPlanInPopover, !planLocalLoading else { return }
+    let home = provider.config?.home ?? CodexTransportSettings().homeURL
+    let service = planLocalService
+    planLocalLoading = true
+    planLocalError = nil
+    onChange?()
+    planLocalQueue.async { [weak self] in
+      let result = Result { try service.fetch(home: home) }
+      DispatchQueue.main.async {
+        guard let self, !self.isShuttingDown else { return }
+        self.planLocalLoading = false
+        switch result {
+        case .success(let snapshot): self.planLocalSnapshot = snapshot
+        case .failure: self.planLocalError = "无法读取本机 Agent Plan 记录"
+        }
         self.onChange?()
       }
     }
