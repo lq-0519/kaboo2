@@ -1,16 +1,16 @@
 import AppKit
 
-/// Agent Plan 弹窗底部的可折叠本机详情，不显示或估算 USD。
+/// Agent Plan 的可折叠本机详情，展示模型 Token、估算金额和任务表现。
 final class AgentPlanLocalDetailsView: NSStackView {
   /// 告知面板按内容调整高度；参数为真时还需要异步刷新本机记录。
   var onChange: ((Bool) -> Void)?
   /// 在现有 Agent Plan 设置页查看本机模型目录。
   var openCatalog: (() -> Void)?
-  /// 默认折叠，在当前应用运行期间保留用户选择。
-  private(set) var expanded = false
+  /// 默认展开，在当前应用运行期间保留用户选择。
+  private(set) var expanded = true
 
   /// 以相同的位置打开或收起本机详情。
-  private let disclosure = PanelActionButton(title: "▸  本机用量与任务", target: nil, action: nil)
+  private let disclosure = PanelActionButton(title: "▾  本机用量与任务", target: nil, action: nil)
   /// 打开已有模型设置，避免在窄弹窗重复铺开目录。
   private let catalog = PanelActionButton(title: "模型目录 ›", target: nil, action: nil)
   /// 切换近 12 小时和近 7 天，以同一个本机快照为数据源。
@@ -21,8 +21,12 @@ final class AgentPlanLocalDetailsView: NSStackView {
   private let body = NSStackView()
   /// 只替换当前选择的统计内容，固定选择器的位置。
   private let rows = NSStackView()
-  /// 保存上次汇总；USD 刷新或倒计时不触发重复布局。
+  /// 保存上次汇总，避免无关的面板更新触发重复布局。
   private var snapshot: AgentPlanLocalSnapshot?
+  /// 最近 12 小时的席位金额，用于估算同一小时内各模型的用量金额。
+  private var hourlyUsage: [UsageColumn] = []
+  /// 最近 7 天的席位金额，用于估算同一自然日内各模型的用量金额。
+  private var dailyUsage: [UsageColumn] = []
   /// 只在需要读取本机记录时显示加载提示。
   private var loading = false
   /// 读取失败时保留最近汇总，并在本区提示。
@@ -72,23 +76,32 @@ final class AgentPlanLocalDetailsView: NSStackView {
       selectors.widthAnchor.constraint(equalTo: body.widthAnchor),
       rows.widthAnchor.constraint(equalTo: body.widthAnchor),
     ])
-    body.isHidden = true
+    body.isHidden = !expanded
   }
 
   /// 详情通过代码创建，不从归档恢复。
   required init?(coder: NSCoder) { fatalError("不支持归档初始化") }
 
-  /// 仅在汇总、加载或错误状态变化时刷新本机详情。
+  /// 仅在汇总、估算数据或加载状态变化时重绘已展开的本机详情。
   /// - Parameters:
   ///   - snapshot: 当前可用的两个时段汇总；首次读取前为空。
+  ///   - hourlyUsage: 图表使用的小时席位金额，缺失的时段不参与估算。
+  ///   - dailyUsage: 图表使用的自然日席位金额，缺失的时段不参与估算。
   ///   - loading: 后台是否正在扫描本机日志。
   ///   - error: 本机读取错误，可能与已有汇总同时存在。
-  func update(snapshot: AgentPlanLocalSnapshot?, loading: Bool, error: String?) {
-    guard self.snapshot != snapshot || self.loading != loading || self.error != error else { return }
+  func update(
+    snapshot: AgentPlanLocalSnapshot?, hourlyUsage: [UsageColumn], dailyUsage: [UsageColumn],
+    loading: Bool, error: String?
+  ) {
+    let statsChanged = self.snapshot != snapshot || self.loading != loading || self.error != error
+    let usageChanged = self.hourlyUsage != hourlyUsage || self.dailyUsage != dailyUsage
+    guard statsChanged || usageChanged else { return }
     self.snapshot = snapshot
+    self.hourlyUsage = hourlyUsage
+    self.dailyUsage = dailyUsage
     self.loading = loading
     self.error = error
-    if expanded { renderRows() }
+    if expanded && (statsChanged || tab.selectedSegment == 0) { renderRows() }
   }
 
   /// 展开时读取本机记录，收起时不启动新查询；两种情况下都让面板重新布局。
@@ -119,21 +132,20 @@ final class AgentPlanLocalDetailsView: NSStackView {
     onChange?(false)
   }
 
-  /// 根据选择绘制本机统计和覆盖提示，折叠时不创建统计行。
+  /// 根据选择绘制本机统计，金额只使用同一时间范围的席位用量。
   private func renderRows() {
     for item in rows.arrangedSubviews {
       rows.removeArrangedSubview(item)
       item.removeFromSuperview()
     }
     if let snapshot {
-      let period = range.selectedSegment == 1 ? snapshot.daily : snapshot.hourly
+      let isDaily = range.selectedSegment == 1
+      let period = isDaily ? snapshot.daily : snapshot.hourly
       if tab.selectedSegment == 0 {
-        renderModels(period.models)
+        renderModels(period.models, estimates: period.estimatedUSD(using: isDaily ? dailyUsage : hourlyUsage))
       } else {
         renderTasks(period.tasks)
       }
-      let coverage = snapshot.skipped > 0 ? " · 跳过 \(snapshot.skipped) 个无法核验的会话" : ""
-      add(note("仅统计本机可确认的 Agent Plan 记录\(coverage)"))
       if loading { add(note("正在更新…")) }
       if let error { add(note("\(error) · 显示上次结果")) }
     } else {
@@ -141,9 +153,11 @@ final class AgentPlanLocalDetailsView: NSStackView {
     }
   }
 
-  /// 按总 Token 排序显示所有观察到的模型，并提供所选模型的细分指标。
-  /// - Parameter models: 此时段按模型汇总的用量，不含归属不明的事件。
-  private func renderModels(_ models: [String: AgentPlanLocalTokens]) {
+  /// 按总 Token 排序显示模型用量和估算金额，仍可展开查看 Token 明细。
+  /// - Parameters:
+  ///   - models: 此时段按模型汇总的用量，不含归属不明的事件。
+  ///   - estimates: 有匹配席位用量的模型估算金额，缺失时不显示为零。
+  private func renderModels(_ models: [String: AgentPlanLocalTokens], estimates: [String: AgentPlanLocalCostEstimate]) {
     guard !models.isEmpty else {
       add(note("这个时段暂无可确认的模型用量"))
       return
@@ -160,7 +174,20 @@ final class AgentPlanLocalDetailsView: NSStackView {
       button.refusesFirstResponder = true
       button.toolTip = model
       let share = String(format: "%.1f%%", total > 0 ? Double(tokens.total) / total * 100 : 0)
-      add(row(button, "\(formatTokens(tokens.total)) Token · \(share)"))
+      let estimate = estimates[model]
+      let amount = estimate.map {
+        "≈ \(AgentPlanBalance.dollars($0.amount)) USD\($0.partial ? "（部分）" : "")"
+      } ?? "暂无 USD 估算"
+      let values = NSStackView(views: [
+        valueLabel(amount),
+        valueLabel("\(formatTokens(tokens.total)) Token · \(share)", secondary: true),
+      ])
+      values.orientation = .vertical
+      values.alignment = .trailing
+      values.spacing = 1
+      values.toolTip = "按同一时段的席位 USD 和本机 Token 占比分摊，非实际账单。"
+        + "席位金额可能含其他设备用量，模型单价、缓存和结算延迟也会影响估算。"
+      add(row(button, values))
       if selectedModel == model {
         let rate = tokens.input > 0 && tokens.cacheHit <= tokens.input
           ? String(format: "（%.1f%%）", Double(tokens.cacheHit) / Double(tokens.input) * 100) : ""
@@ -183,7 +210,6 @@ final class AgentPlanLocalDetailsView: NSStackView {
     if tasks.running > 0 { add(row(note("进行中"), String(tasks.running))) }
     add(row(note("整轮耗时中位数"), median(tasks.durations)))
     add(row(note("首 Token 中位数"), median(tasks.firstTokens)))
-    add(note("按任务开始时间统计，整轮耗时包含工具和等待。"))
   }
 
   /// 将统计行加入固定宽度的内容区，让文字可以换行。
@@ -202,17 +228,33 @@ final class AgentPlanLocalDetailsView: NSStackView {
     return label
   }
 
-  /// 将标签和右对齐数值排在同一行。
+  /// 将标签和单行数值排在同一行。
   /// - Parameters:
   ///   - title: 左侧标签或可点的模型按钮。
   ///   - value: 已按单位格式化的简短数值。
   private func row(_ title: NSView, _ value: String) -> NSStackView {
-    let amount = NSTextField(labelWithString: value)
-    amount.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
-    amount.textColor = QuotaPopoverColors.primaryText
-    amount.setContentCompressionResistancePriority(.required, for: .horizontal)
+    row(title, valueLabel(value))
+  }
+
+  /// 创建不被模型名挤压的数值标签，用等宽数字对齐金额和计数。
+  /// - Parameters:
+  ///   - text: 已格式化的金额、百分比或计数。
+  ///   - secondary: 为真时使用次级样式，避免 Token 和 USD 争抢视觉焦点。
+  private func valueLabel(_ text: String, secondary: Bool = false) -> NSTextField {
+    let label = NSTextField(labelWithString: text)
+    label.font = .monospacedDigitSystemFont(ofSize: 11, weight: secondary ? .regular : .medium)
+    label.textColor = secondary ? QuotaPopoverColors.secondaryText : QuotaPopoverColors.primaryText
+    label.setContentCompressionResistancePriority(.required, for: .horizontal)
+    return label
+  }
+
+  /// 把主要标签和数值视图放入同一行，优先保留完整的数值。
+  /// - Parameters:
+  ///   - title: 左侧标签或可点的模型按钮。
+  ///   - values: 右侧的单个数值或多行数值组。
+  private func row(_ title: NSView, _ values: NSView) -> NSStackView {
     title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-    let stack = NSStackView(views: [title, NSView(), amount])
+    let stack = NSStackView(views: [title, NSView(), values])
     stack.alignment = .centerY
     return stack
   }

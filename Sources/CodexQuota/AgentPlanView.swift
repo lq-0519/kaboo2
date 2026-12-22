@@ -18,16 +18,12 @@ final class AgentPlanView: NSStackView {
   private let progress = QuotaProgressView()
   /// 展示已用额度和当月实际发放额度。
   private let used = NSTextField(labelWithString: "")
-  /// 展示下次重置的绝对时间与倒计时。
-  private let countdown = NSTextField(labelWithString: "")
   /// 有加量包时单独列出剩余额度。
   private let booster = NSTextField(labelWithString: "")
   /// 区分余额更新时间、统计延迟和查询错误。
   private let status = NSTextField(wrappingLabelWithString: "")
   /// 放在原有席位统计之后，折叠时只保留本机详情和目录的入口。
   let localDetails = AgentPlanLocalDetailsView(frame: .zero)
-  /// 倒计时每秒更新，无需重复调用员工版命令。
-  private var reset: Date?
 
   /// frame 是初始边界，最终高度按数据和父弹窗宽度自动计算。
   override init(frame: NSRect) {
@@ -45,7 +41,7 @@ final class AgentPlanView: NSStackView {
     }
     title.font = .systemFont(ofSize: 14, weight: .semibold)
     today.textColor = QuotaPopoverColors.accentText
-    for label in [hourlyDetail, total, zone, used, countdown, booster, status] {
+    for label in [hourlyDetail, total, zone, used, booster, status] {
       label.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
       label.textColor = QuotaPopoverColors.secondaryText
     }
@@ -61,7 +57,7 @@ final class AgentPlanView: NSStackView {
     let amount = NSStackView(views: [base, NSView(), remaining])
     for row in [header, hourlyHeader, footer, amount] { row.alignment = .firstBaseline }
     for item: NSView in [
-      header, hourlyHeader, hourlyChart, chart, footer, amount, progress, used, countdown, booster, status,
+      header, hourlyHeader, hourlyChart, chart, footer, amount, progress, used, booster, status,
       localDetails,
     ] {
       addArrangedSubview(item)
@@ -97,20 +93,12 @@ final class AgentPlanView: NSStackView {
     used.isHidden = balance == nil
     booster.isHidden = balance?.booster == nil
     booster.stringValue = balance?.booster.map { "加量包剩余 \(money($0)) USD · 紫色为加量包消耗" } ?? ""
-    reset = balance?.reset
-    countdown.isHidden = reset == nil
-    updateCountdown()
     status.textColor = store.planError == nil ? QuotaPopoverColors.secondaryText : .systemOrange
     let label = DisplayFormatter.freshness(balance?.fetchedAt)
     status.stringValue = [label, store.planError ?? (trend?.partial == true ? "今日仍在统计" : nil)]
       .compactMap { $0 }.joined(separator: " · ")
     localDetails.update(
-      snapshot: store.planLocalSnapshot, loading: store.planLocalLoading, error: store.planLocalError)
-  }
-
-  /// 单独刷新公司套餐倒计时，跨月后等待服务端的新余额。
-  func updateCountdown() {
-    guard let reset else { return }
-    countdown.stringValue = "\(DisplayFormatter.exact(reset)) 重置 · \(DisplayFormatter.resetCountdown(until: reset))"
+      snapshot: store.planLocalSnapshot, hourlyUsage: hours, dailyUsage: trend?.days ?? [],
+      loading: store.planLocalLoading, error: store.planLocalError)
   }
 }

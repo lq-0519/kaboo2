@@ -58,8 +58,56 @@ struct AgentPlanLocalTokens: Equatable {
 struct AgentPlanLocalPeriod: Equatable {
   /// 模型 ID 到 Token 合计；不包含无法确认归属的增量。
   var models: [String: AgentPlanLocalTokens] = [:]
+  /// 按北京时间整点或自然日记录各模型的总 Token，仅用于与同粒度的席位金额对齐。
+  private var bucketTokens: [Date: [String: Double]] = [:]
   /// 本机主轮次的状态和耗时摘要。
   var tasks = AgentPlanLocalTasks()
+
+  /// 累加已核验的 Token 明细，并在对应时段记录分摊金额所需的总 Token。
+  /// - Parameters:
+  ///   - tokens: 去重后的本机 Token 增量。
+  ///   - model: 该增量所属的已确认模型 ID。
+  ///   - bucketStart: 与席位用量接口一致的整点或自然日起点。
+  mutating func add(_ tokens: AgentPlanLocalTokens, for model: String, bucketStart: Date) {
+    models[model, default: AgentPlanLocalTokens()].add(tokens)
+    if tokens.total > 0 {
+      bucketTokens[bucketStart, default: [:]][model, default: 0] += Double(tokens.total)
+    }
+  }
+
+  /// 将各时段的席位 USD 按本机总 Token 占比分给模型，再按模型加总。
+  /// 没有金额的时段不当作零；部分时段缺失时保留可计算的金额并标注不完整。
+  /// - Parameter usage: 与本机汇总粒度一致的席位用量列，金额含加量包。
+  func estimatedUSD(using usage: [UsageColumn]) -> [String: AgentPlanLocalCostEstimate] {
+    let amounts = Dictionary(uniqueKeysWithValues: usage.compactMap { column -> (Date, Double)? in
+      guard let amount = column.amount, amount.isFinite, amount >= 0 else { return nil }
+      return (column.date, amount)
+    })
+    var estimates: [String: AgentPlanLocalCostEstimate] = [:]
+    var missingModels: Set<String> = []
+    for (bucketStart, counts) in bucketTokens {
+      guard let amount = amounts[bucketStart] else {
+        missingModels.formUnion(counts.keys)
+        continue
+      }
+      let total = counts.values.reduce(0, +)
+      for (model, count) in counts {
+        estimates[model, default: AgentPlanLocalCostEstimate()].amount += amount * (count / total)
+      }
+    }
+    for model in missingModels {
+      estimates[model]?.partial = true
+    }
+    return estimates
+  }
+}
+
+/// 根据席位用量和本机 Token 占比分摊的模型金额，不代表实际账单。
+struct AgentPlanLocalCostEstimate {
+  /// 所有已匹配时段分摊到该模型的 USD 合计。
+  var amount: Double = 0
+  /// 该模型在选定范围内还有部分用量未匹配到席位金额。
+  var partial = false
 }
 
 /// 主轮次的状态计数，以及可计算中位数的实际观测耗时。
@@ -100,8 +148,6 @@ struct AgentPlanLocalSnapshot: Equatable {
   let hourly: AgentPlanLocalPeriod
   /// 与天图一致的当前日期及前 6 个自然日。
   let daily: AgentPlanLocalPeriod
-  /// 跳过的日志数，供界面提示覆盖范围而非显示为零用量。
-  let skipped: Int
 }
 
 /// 在独立串行队列上增量读取 Codex 日志，仅保存来源、时间、计数和耗时。
@@ -187,12 +233,8 @@ final class AgentPlanLocalStatsService {
     let activeIDs = Set(sources.map(\.id))
     rollouts = rollouts.filter { activeIDs.contains($0.key) }
     var verified: [String: VerifiedTurn] = [:]
-    var skipped = 0
     for source in sources {
-      guard let rollout = try? read(source, since: dayStart), rollout.matches == true else {
-        skipped += 1
-        continue
-      }
+      guard let rollout = try? read(source, since: dayStart), rollout.matches == true else { continue }
       for turn in source.turns where turn.ordinal >= rollout.firstOrdinal {
         guard let event = rollout.turns[turn.id], event.offset == turn.offset else { continue }
         if let current = verified[turn.id], !current.derived || rollout.derived { continue }
@@ -204,15 +246,19 @@ final class AgentPlanLocalStatsService {
     for row in verified.values {
       for sample in row.event.observations where sample.date <= now {
         guard let model = sample.model ?? (row.event.changedModel ? nil : row.event.model) else { continue }
-        if sample.date >= dayStart { daily.models[model, default: AgentPlanLocalTokens()].add(sample.tokens) }
-        if sample.date >= hourStart { hourly.models[model, default: AgentPlanLocalTokens()].add(sample.tokens) }
+        if sample.date >= dayStart {
+          daily.add(sample.tokens, for: model, bucketStart: calendar.startOfDay(for: sample.date))
+        }
+        if sample.date >= hourStart, let hour = calendar.dateInterval(of: .hour, for: sample.date)?.start {
+          hourly.add(sample.tokens, for: model, bucketStart: hour)
+        }
       }
       let turn = row.index
       guard turn.root == nil || turn.root == turn.id, turn.started <= now else { continue }
       if turn.started >= dayStart { daily.tasks.add(turn, firstToken: row.event.firstToken) }
       if turn.started >= hourStart { hourly.tasks.add(turn, firstToken: row.event.firstToken) }
     }
-    return AgentPlanLocalSnapshot(hourly: hourly, daily: daily, skipped: skipped)
+    return AgentPlanLocalSnapshot(hourly: hourly, daily: daily)
   }
 
   /// 逐行读取候选日志的新内容，利用已核对的头部和文件游标跳过已处理内容。

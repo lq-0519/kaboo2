@@ -62,6 +62,8 @@ final class PopoverViewController: NSViewController {
 
   /// 个人额度和重置卡的更新时间，公司额度区独立展示自己的更新时间。
   private let freshnessLabel = NSTextField(labelWithString: "")
+  /// 弹窗最底部的 Agent Plan 月度重置时间和倒计时，不随额度区换位。
+  private let planResetLabel = NSTextField(labelWithString: "")
 
   /// Header activity indicator reflecting either refresh path.
   private let progressIndicator = NSProgressIndicator()
@@ -201,6 +203,9 @@ final class PopoverViewController: NSViewController {
     freshnessLabel.font = .monospacedDigitSystemFont(ofSize: 10, weight: .regular)
     freshnessLabel.textColor = QuotaPopoverColors.secondaryText
     freshnessLabel.lineBreakMode = .byTruncatingTail
+    planResetLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+    planResetLabel.textColor = QuotaPopoverColors.secondaryText
+    planResetLabel.lineBreakMode = .byTruncatingTail
     emptyStateLabel.font = .systemFont(ofSize: 12)
     emptyStateLabel.textColor = QuotaPopoverColors.secondaryText
 
@@ -223,7 +228,7 @@ final class PopoverViewController: NSViewController {
     contentStack.translatesAutoresizingMaskIntoConstraints = false
     for row in [
       header, routeNotice, divider(), personalSection, accountDivider, planView,
-      emptyStateLabel, freshnessDivider, freshnessLabel,
+      emptyStateLabel, freshnessDivider, freshnessLabel, planResetLabel,
     ] {
       contentStack.addArrangedSubview(row)
       // 正文和组内细线两侧各留 18 点，只有分隔两套额度的细线延伸到弹窗边缘。
@@ -301,6 +306,7 @@ final class PopoverViewController: NSViewController {
     accountDivider.isHidden = !(showsPersonal && showsAgentPlan)
     freshnessDivider.isHidden = !showsPersonal
     freshnessLabel.isHidden = !showsPersonal
+    planResetLabel.isHidden = !showsAgentPlan || store.planBalance == nil
     emptyStateLabel.isHidden = showsPersonal || showsAgentPlan
     if showsPersonal && showsAgentPlan {
       updateAccountOrder(planFirst: provider.planFirstInPopover)
@@ -332,6 +338,7 @@ final class PopoverViewController: NSViewController {
     let quotaFreshness = DisplayFormatter.freshness(store.quotaSnapshot?.fetchedAt)
     let creditFreshness = DisplayFormatter.freshness(store.creditsSnapshot?.fetchedAt)
     freshnessLabel.stringValue = "额度 \(quotaFreshness) · 重置卡 \(creditFreshness)"
+    updatePlanResetCountdown(now: Date())
     updatePreferredContentSize(maximumHeight: maximumHeight)
   }
 
@@ -416,6 +423,14 @@ final class PopoverViewController: NSViewController {
     }
   }
 
+  /// 用最近一次成功获取的重置时刻更新页脚，不发起新的额度请求。
+  /// - Parameter now: 当前刷新时刻，与弹窗中的其他倒计时共用。
+  private func updatePlanResetCountdown(now: Date) {
+    guard !planResetLabel.isHidden, let reset = store.planBalance?.reset else { return }
+    planResetLabel.stringValue =
+      "\(DisplayFormatter.exact(reset)) 重置 · \(DisplayFormatter.resetCountdown(until: reset, now: now))"
+  }
+
   /// Starts a coalescible one-second timer that changes only countdown strings.
   private func startCountdownTimer() {
     countdownTimer?.invalidate()
@@ -426,7 +441,7 @@ final class PopoverViewController: NSViewController {
       let now = Date()
       self.sevenDayView.updateCountdown(now: now)
       self.fiveHourView.updateCountdown(now: now)
-      self.planView.updateCountdown()
+      self.updatePlanResetCountdown(now: now)
       for row in self.creditRows {
         row.updateCountdown(now: now)
       }
