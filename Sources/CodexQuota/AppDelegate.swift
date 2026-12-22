@@ -138,7 +138,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       let dollars = balance?.title(percent: false) ?? "—"
       let percentage = balance?.title(percent: true) ?? "—"
       let showsTodayUsage = store.planShowsTodayUsage
-      let todayAmount = showsTodayUsage ? store.planTrend?.todayAmount(at: now) : nil
+      let todayAmount = showsTodayUsage ? store.planTrend.map { $0.todayAmount(at: now) ?? 0 } : nil
       let todayDollars = todayAmount.map { "$" + AgentPlanBalance.dollars($0) } ?? "—"
       let todayPercentage = balance.flatMap { balance in
         todayAmount.map { AgentPlanBalance.percentage($0 / balance.total * 100) }
