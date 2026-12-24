@@ -8,6 +8,8 @@ final class AgentPlanView: NSStackView {
   private let hourlyChart = QuotaUsageChartView(style: .hourlyDollars)
   /// 默认只标注时区和单位，悬停时替换为对应小时及其金额。
   private let hourlyDetail = NSTextField(labelWithString: "暂无用量数据")
+  /// 在日图上方显示当前基础余额折算的工作日日均金额和剩余工作日。
+  private let budget = NSTextField(labelWithString: "")
   /// 七天用量按北京时间自然日分桶。
   private let chart = QuotaUsageChartView(style: .dailyDollars)
   /// 区间累计使用接口返回合计。
@@ -41,10 +43,12 @@ final class AgentPlanView: NSStackView {
     }
     title.font = .systemFont(ofSize: 14, weight: .semibold)
     today.textColor = QuotaPopoverColors.accentText
-    for label in [hourlyDetail, total, zone, used, booster, status] {
+    for label in [hourlyDetail, budget, total, zone, used, booster, status] {
       label.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
       label.textColor = QuotaPopoverColors.secondaryText
     }
+    budget.toolTip = "北京时间，当前基础余额按重置前的周一至周五平分，今天是工作日就计入。"
+      + "图中的短线是当日固定预算，柱顶按包含加量包的总用量与其比较。"
     hourlyDetail.alignment = .right
     hourlyChart.onHourHoverChange = { [weak self] detail in
       guard let self else { return }
@@ -57,7 +61,7 @@ final class AgentPlanView: NSStackView {
     let amount = NSStackView(views: [base, NSView(), remaining])
     for row in [header, hourlyHeader, footer, amount] { row.alignment = .firstBaseline }
     for item: NSView in [
-      header, hourlyHeader, hourlyChart, chart, footer, amount, progress, used, booster, status,
+      header, hourlyHeader, hourlyChart, budget, chart, footer, amount, progress, used, booster, status,
       localDetails,
     ] {
       addArrangedSubview(item)
@@ -79,11 +83,18 @@ final class AgentPlanView: NSStackView {
   func update(_ store: CodexQuotaStore) {
     let balance = store.planBalance
     let trend = store.planTrend
+    let now = Date()
     let money = AgentPlanBalance.dollars
-    today.stringValue = trend?.todayAmount().map { "今日已用 \(money($0)) USD" } ?? "今日暂无数据"
-    let hours = store.planHourlyUsage?.columns() ?? []
+    today.stringValue = trend?.todayAmount(at: now).map { "今日已用 \(money($0)) USD" } ?? "今日暂无数据"
+    let hours = store.planHourlyUsage?.columns(at: now) ?? []
     hourlyChart.isHidden = hours.isEmpty
     hourlyChart.update(hours)
+    let recommendation = AgentPlanWorkdayBudget.recommendation(balance: balance, now: now)
+    budget.isHidden = recommendation == nil
+    budget.stringValue = recommendation.map { recommendation in
+      guard let amount = recommendation.amount else { return "重置前无工作日" }
+      return "建议 \(money(amount)) USD/工作日 · 重置前还剩 \(recommendation.workdays) 个工作日"
+    } ?? ""
     chart.isHidden = trend == nil
     chart.update(trend?.days ?? [])
     total.stringValue = trend.map { "近 7 天合计 \(money($0.total)) USD" } ?? "尚无用量数据"

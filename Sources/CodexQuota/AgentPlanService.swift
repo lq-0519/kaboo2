@@ -10,6 +10,8 @@ struct AgentPlanBalance {
   let remaining: Double
   /// 由套餐服务给出的下次重置时刻。
   let reset: Date
+  /// 经过周期校验的服务端起点；没有可信起点时仍展示剩余余额，但不倒推日期预算。
+  let periodStart: Date?
   /// 加量包剩余金额，没有购买时为空。
   let booster: Double?
   /// 最近一次成功取得本席位余额的时间。
@@ -47,6 +49,10 @@ struct UsageColumn: Equatable {
   let amount: Double?
   /// 公司用量中由加量包承担的部分，个人为零。
   var booster: Double = 0
+  /// 日趋势中归属基础额度的用量，无法确认时不参与日预算补算。
+  var baseAmount: Double? = nil
+  /// 公司日图的当日预算标记；个人和小时图不使用。
+  var dailyBudget: AgentPlanDailyBudget? = nil
 }
 
 /// 公司席位的七天明细和合计，按服务端北京时间切日。
@@ -59,11 +65,13 @@ struct AgentPlanTrend {
   }()
 
   /// 最近七个自然日，由早到晚排列。
-  let days: [UsageColumn]
+  var days: [UsageColumn]
   /// 服务端在整个区间内返回的合计金额。
   let total: Double
   /// 统计区间是否仍有尚未结算的用量。
   let partial: Bool
+  /// 日桶用量相加是否等于服务端趋势合计，独立于今日是否仍在统计。
+  let amountsReconcile: Bool
 
   /// 读取趋势最后一天的总用量（含加量包）；只有日期确实是今天才使用，未返回用量时不当作零。
   /// - Parameter now: 展示时刻，用于按北京时间判断当前统计日。
@@ -107,6 +115,8 @@ final class AgentPlanService {
   private var trend: AgentPlanTrend?
   /// 最近一次验证过的小时用量，切换席位时与日用量一起清空。
   private var hourlyUsage: AgentPlanHourlyUsage?
+  /// 按席位保存工作日预算，并为本轮查询到的日用量补充标记。
+  private let budgetHistory = AgentPlanBudgetHistory()
 
   /// 每轮先解析本人席位，随后分别获取余额、日用量和小时用量，单项失败不清空同席位缓存。
   func fetch() -> (AgentPlanBalance?, AgentPlanTrend?, AgentPlanHourlyUsage?, String?) {
@@ -125,6 +135,7 @@ final class AgentPlanService {
         hourlyUsage = nil
       }
       var errors: [String] = []
+      var freshBalance: AgentPlanBalance?
       do {
         let result = try command(["usage", "plan", "--seat-id", id])
         guard result["seat_id"] as? String == id, result["currency"] as? String == "USD",
@@ -138,12 +149,26 @@ final class AgentPlanService {
         let pack = result["booster"] as? [String: Any]
         let extra = (number(pack?["package_count"]) ?? 0) > 0
           ? number(pack?["remaining_amount"]) : nil
-        balance = AgentPlanBalance(
+        let resetDate = Date(timeIntervalSince1970: reset / 1000)
+        let monthlyStartLimit = AgentPlanTrend.calendar.date(byAdding: .month, value: -1, to: resetDate)
+        let periodStart = number(item["subscribe_time"]).flatMap { timestamp -> Date? in
+          guard timestamp > 0, timestamp < reset else { return nil }
+          let start = Date(timeIntervalSince1970: timestamp / 1000)
+          if item["level"] as? String == "monthly", let monthlyStartLimit, start < monthlyStartLimit {
+            return nil
+          }
+          return start
+        }
+        freshBalance = AgentPlanBalance(
           total: total, used: used, remaining: remaining,
-          reset: Date(timeIntervalSince1970: reset / 1000), booster: extra, fetchedAt: Date()
+          reset: resetDate, periodStart: periodStart, booster: extra, fetchedAt: Date()
         )
+        balance = freshBalance
       } catch { errors.append("余额查询失败") }
-      do { trend = try readTrend(seat: id) } catch { errors.append("每日用量查询失败") }
+      do {
+        let latestTrend = try readTrend(seat: id)
+        trend = budgetHistory.annotate(latestTrend, seat: id, balance: freshBalance, now: Date())
+      } catch { errors.append("每日用量查询失败") }
       do { hourlyUsage = try readHourlyUsage(seat: id, now: Date()) } catch {
         errors.append("小时用量查询失败")
       }
@@ -176,17 +201,23 @@ final class AgentPlanService {
       }
       let date = calendar.startOfDay(for: Date(timeIntervalSince1970: time / 1000))
       guard dates.contains(date), values[date] == nil else { throw CodexQuotaError.invalidResponse }
+      let booster = number(item["booster_package_amount"])
+      let base = number(item["within_plan_amount"]) ?? booster.flatMap {
+        $0 <= amount + 0.00001 ? max(0, amount - $0) : nil
+      }
       values[date] = UsageColumn(
-        date: date, amount: amount, booster: number(item["booster_package_amount"]) ?? 0)
+        date: date, amount: amount, booster: booster ?? 0,
+        baseAmount: base.flatMap { $0 <= amount + 0.00001 ? min($0, amount) : nil })
     }
     let sum = values.values.reduce(0.0) { $0 + ($1.amount ?? 0) }
     let trendTotal = number(data["trend_total_amount"]) ?? total
     let consistent = abs(sum - trendTotal) < 0.00001
     let partial = data["partial"] as? Bool == true || !consistent
     let days = dates.map { date in
-      values[date] ?? UsageColumn(date: date, amount: consistent && (!partial || date < today) ? 0 : nil)
+      let emptyAmount: Double? = consistent && (!partial || date < today) ? 0 : nil
+      return values[date] ?? UsageColumn(date: date, amount: emptyAmount, baseAmount: emptyAmount)
     }
-    return AgentPlanTrend(days: days, total: total, partial: partial)
+    return AgentPlanTrend(days: days, total: total, partial: partial, amountsReconcile: consistent)
   }
 
   /// 按小时拉取覆盖展示窗口的自然日，核对趋势合计后仅为已覆盖的缺桶补零。

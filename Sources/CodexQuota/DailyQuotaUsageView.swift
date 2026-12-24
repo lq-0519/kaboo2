@@ -152,7 +152,7 @@ final class QuotaUsageChartView: NSView {
     }
   }
 
-  /// 纵轴上限随最高用量变化，百分比最多显示到 100%，美元按四等分对齐到分。
+  /// 纵轴覆盖最高用量和公司日预算，百分比最多显示到 100%，美元按四等分对齐到分。
   private var axisMaximum: Double = 5
 
   /// 按个人的本机时区或公司的北京时间换算横轴和悬停日期。
@@ -212,7 +212,8 @@ final class QuotaUsageChartView: NSView {
     let visible = Array(values.suffix(columns.count))
     guard usage != visible else { return }
     usage = visible
-    let maximum = usage.compactMap(\.amount).max() ?? 0
+    let maxBudget = style == .dailyDollars ? usage.compactMap { $0.dailyBudget?.amount }.max() ?? 0 : 0
+    let maximum = max(usage.compactMap(\.amount).max() ?? 0, maxBudget * 1.05)
     axisMaximum = dollars ? max(0.04, ceil(maximum * 25) / 25) : min(100, maximum + 5)
 
     for (index, column) in columns.enumerated() {
@@ -318,17 +319,11 @@ final class QuotaUsageChartView: NSView {
         : Self.weekdayLabels[calendar.component(.weekday, from: column.date) - 1]
       drawText(label, font: font, color: labelColor, alignedAt: NSPoint(x: x, y: 7))
 
-      guard let value = column.amount else {
-        if dollars && !hourly {
-          drawText("—", font: font, color: labelColor, alignedAt: NSPoint(x: x, y: plot.minY + 9))
-        }
-        continue
-      }
+      let barWidth = min(22, width * 0.59)
       var barTop = plot.minY
-      if value > 0 {
+      if let value = column.amount, value > 0 {
         // 正用量至少画 2 点以便看清；超过纵轴上限时柱高封顶，文字仍显示实际值。
         let height = max(2, plot.height * CGFloat(min(value, axisMaximum) / axisMaximum))
-        let barWidth = min(22, width * 0.59)
         let bar = NSRect(x: x - barWidth / 2, y: plot.minY, width: barWidth, height: height)
         let barColor = dollars ? NSColor.systemIndigo.withAlphaComponent(emphasized ? 1 : 0.74)
           : (isLatest ? QuotaPopoverColors.todayBar : QuotaPopoverColors.historyBar)
@@ -346,14 +341,41 @@ final class QuotaUsageChartView: NSView {
         }
         barTop = bar.maxY
       }
-      if !hourly {
+      if style == .dailyDollars, let budget = column.dailyBudget {
+        drawBudget(budget, in: plot, centerX: x, barWidth: barWidth, barTop: barTop)
+      }
+      if !hourly, let value = column.amount {
         let valueColor = isLatest ? QuotaPopoverColors.accentText : QuotaPopoverColors.primaryText
         drawText(
           valueText(value), font: font, color: valueColor,
           alignedAt: NSPoint(x: x, y: barTop + 9)
         )
+      } else if style == .dailyDollars {
+        drawText("—", font: font, color: labelColor, alignedAt: NSPoint(x: x, y: plot.minY + 9))
       }
     }
+  }
+
+  /// 在当天的列上按美元刻度画一条浅色短线，即使用量为零也保留预算标记。
+  /// - Parameters:
+  ///   - budget: 当天的固定预算，零预算与图表基线对齐。
+  ///   - plot: 图表的绘图区，预算和柱高复用相同纵轴。
+  ///   - centerX: 当前列的水平中心。
+  ///   - barWidth: 当前柱子的标准宽度，用于限定短线长度。
+  ///   - barTop: 实际柱顶坐标，用于给叠在柱子内的短线选更浅的颜色。
+  private func drawBudget(
+    _ budget: AgentPlanDailyBudget, in plot: NSRect, centerX: CGFloat, barWidth: CGFloat, barTop: CGFloat
+  ) {
+    let y = (plot.minY + plot.height * CGFloat(budget.amount / axisMaximum)).rounded() + 0.5
+    let halfWidth = barWidth / 2
+    let path = NSBezierPath()
+    path.move(to: NSPoint(x: centerX - halfWidth, y: y))
+    path.line(to: NSPoint(x: centerX + halfWidth, y: y))
+    let color = y < barTop ? NSColor.white.withAlphaComponent(0.7)
+      : QuotaPopoverColors.secondaryText.withAlphaComponent(0.48)
+    color.setStroke()
+    path.lineWidth = 1
+    path.stroke()
   }
 
   /// 将 value 转为短刻度，大额用量在悬停时仍可查看完整小数。
@@ -371,17 +393,29 @@ final class QuotaUsageChartView: NSView {
     String(format: "%02d", calendar.component(.hour, from: date))
   }
 
-  /// 生成悬停和 VoiceOver 共用的日期、消费与加量包说明，小时图同时标注整点。
-  /// - Parameter column: 当前被解释的时段，包括起点、总用量和加量包用量。
+  /// 生成悬停和 VoiceOver 共用的日期、用量和日预算说明，小时图同时标注整点。
+  /// - Parameter column: 当前被解释的时段，包括起点、总用量、加量包用量和可选预算。
   private func columnDescription(_ column: UsageColumn) -> String {
     let date = calendar.dateComponents([.month, .day], from: column.date)
     let hour = hourly ? " \(hourLabel(for: column.date)) 时（北京时间）" : ""
     let dateText = "\(date.month ?? 0)月\(date.day ?? 0)日\(hour)"
-    guard let value = column.amount else { return "\(dateText)，暂无数据" }
     if dollars {
-      return "\(dateText)，合计 \(AgentPlanBalance.dollars(value)) USD，基础额度 "
-        + "\(AgentPlanBalance.dollars(max(0, value - column.booster)))，加量包 \(AgentPlanBalance.dollars(column.booster))"
+      let money = AgentPlanBalance.dollars
+      let usage = column.amount.map { value in
+        "合计 \(money(value)) USD，基础额度 \(money(column.baseAmount ?? max(0, value - column.booster)))"
+          + "，加量包 \(money(column.booster))"
+      } ?? "暂无数据"
+      guard style == .dailyDollars, let budget = column.dailyBudget else { return "\(dateText)，\(usage)" }
+      let title = AgentPlanWorkdayBudget.isWorkday(column.date)
+        ? (budget.isBackfilled ? "当日预算（估算）" : "当日预算") : "周末未分配预算"
+      let comparison = column.amount.map { value in
+        let difference = value - budget.amount
+        if abs(difference) < 0.000000001 { return "，与预算持平" }
+        return "，\(difference > 0 ? "超出" : "低于")预算 \(money(abs(difference))) USD"
+      } ?? ""
+      return "\(dateText)，\(usage)，\(title) \(money(budget.amount)) USD\(comparison)"
     }
+    guard let value = column.amount else { return "\(dateText)，暂无数据" }
     return "\(dateText)，已用约 \(DailyQuotaUsageView.percent(value))"
   }
 
