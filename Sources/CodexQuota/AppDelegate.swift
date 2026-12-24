@@ -148,15 +148,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         todayAmount.map { AgentPlanBalance.percentage($0 / balance.total * 100) }
       } ?? "—"
       let usageSeparator = "\u{2004}/\u{2004}"
-      let dollarRow = showsTodayUsage ? "\(todayDollars)\(usageSeparator)\(dollars)" : dollars
-      let percentRow = showsTodayUsage ? "\(todayPercentage)\(usageSeparator)\(percentage)" : percentage
-      let percentFirst = store.planPercentFirst
-      let upper = (store.planError == nil ? "" : "⚠ ") + (percentFirst ? percentRow : dollarRow)
-      let lower = percentFirst ? dollarRow : percentRow
+      let dollarRow = (
+        title: showsTodayUsage ? "\(todayDollars)\(usageSeparator)\(dollars)" : dollars,
+        remaining: dollars, used: todayDollars)
+      let percentRow = (
+        title: showsTodayUsage ? "\(todayPercentage)\(usageSeparator)\(percentage)" : percentage,
+        remaining: percentage, used: todayPercentage)
+      let rows: [(title: String, remaining: String, used: String)]
+      switch store.planMenuBarUnit {
+      case .both: rows = store.planPercentFirst ? [percentRow, dollarRow] : [dollarRow, percentRow]
+      case .usd: rows = [dollarRow]
+      case .percentage: rows = [percentRow]
+      }
+      let upper = (store.planError == nil ? "" : "⚠ ") + rows[0].title
+      let lower = rows.dropFirst().first?.title
       let personal = provider.activity.personal && provider.activity.plan ? sevenDayTitle : nil
       let color = store.menuBarDynamicColorsEnabled ? balance?.window.remainingPercent : nil
       let key = [
-        "AP", upper, lower, personal ?? "", String(color ?? -1), button.effectiveAppearance.name.rawValue,
+        "AP", upper, lower ?? "", personal ?? "", String(color ?? -1), button.effectiveAppearance.name.rawValue,
       ].joined(separator: "|")
       if key != lastStatusPresentationKey {
         button.effectiveAppearance.performAsCurrentDrawingAppearance {
@@ -168,9 +177,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         lastStatusPresentationKey = key
       }
+      let remainingHint = rows.map { $0.remaining }.joined(separator: " · ")
+      let usedHint = rows.map { $0.used }.joined(separator: " · ")
       let hint = [provider.summary, provider.message, "个人 7 天剩余 \(sevenDayTitle)",
-        balance == nil ? "Agent Plan 暂无数据" : "Agent Plan 剩余 \(dollars) · \(percentage)",
-        showsTodayUsage ? "今日已用（北京时间）\(todayDollars) · \(todayPercentage)" : "",
+        balance == nil ? "Agent Plan 暂无数据" : "Agent Plan 剩余 \(remainingHint)",
+        showsTodayUsage ? "今日已用（北京时间）\(usedHint)" : "",
         store.planError ?? "",
       ].filter { !$0.isEmpty }.joined(separator: "\n")
       button.toolTip = hint

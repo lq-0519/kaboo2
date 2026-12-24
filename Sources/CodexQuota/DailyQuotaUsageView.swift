@@ -127,14 +127,18 @@ final class QuotaUsageChartView: NSView {
   /// 给左侧纵轴刻度预留宽度，绘图和列热区都从刻度右侧开始。
   private let axisWidth: CGFloat = 44
 
-  /// 忽略浮点舍入误差，预算短线的颜色和悬停比较采用同一容差。
+  /// 忽略浮点舍入误差，避免相等的预算显示成微量超支。
   private static let budgetEqualityTolerance = 0.000000001
 
-  /// 用于绘制和悬停定位的共同绘图区，左侧留给纵轴，下方留给时间标签。
+  /// 公司日图的差额数字与实际用量数字之间的行距，也是图顶多留的空间。
+  private static let budgetLabelSpacing: CGFloat = 12
+
+  /// 用于绘制和悬停定位的共同绘图区，左侧是纵轴，下方是时间标签，公司日图上方另留差额标签的空间。
   private var plotRect: NSRect {
-    NSRect(
+    let extraTop = style == .dailyDollars ? Self.budgetLabelSpacing : 0
+    return NSRect(
       x: bounds.minX + axisWidth, y: bounds.minY + 17,
-      width: bounds.width - axisWidth, height: bounds.height - (hourly ? 27 : 36))
+      width: bounds.width - axisWidth, height: bounds.height - (hourly ? 27 : 36) - extraTop)
   }
 
   /// 按时段均分图表宽度，提供 VoiceOver 热区以及日图的原生提示。
@@ -155,7 +159,7 @@ final class QuotaUsageChartView: NSView {
     }
   }
 
-  /// 纵轴覆盖最高用量和公司日预算，百分比最多显示到 100%，美元按四等分对齐到分。
+  /// 纵轴覆盖最高用量，百分比最多显示到 100%，美元按四等分对齐到分。
   private var axisMaximum: Double = 5
 
   /// 按个人的本机时区或公司的北京时间换算横轴和悬停日期。
@@ -215,8 +219,7 @@ final class QuotaUsageChartView: NSView {
     let visible = Array(values.suffix(columns.count))
     guard usage != visible else { return }
     usage = visible
-    let maxBudget = style == .dailyDollars ? usage.compactMap { $0.dailyBudget?.amount }.max() ?? 0 : 0
-    let maximum = max(usage.compactMap(\.amount).max() ?? 0, maxBudget * 1.05)
+    let maximum = usage.compactMap(\.amount).max() ?? 0
     axisMaximum = dollars ? max(0.04, ceil(maximum * 25) / 25) : min(100, maximum + 5)
 
     for (index, column) in columns.enumerated() {
@@ -347,39 +350,31 @@ final class QuotaUsageChartView: NSView {
       if !hourly, column.amount != nil || style == .dailyDollars {
         let valueColor = column.amount == nil ? labelColor
           : (isLatest ? QuotaPopoverColors.accentText : QuotaPopoverColors.primaryText)
+        let valueY = barTop + 9
         drawText(
           column.amount.map(valueText) ?? "—", font: font, color: valueColor,
-          alignedAt: NSPoint(x: x, y: barTop + 9)
+          alignedAt: NSPoint(x: x, y: valueY)
         )
-      }
-      if style == .dailyDollars, let budget = column.dailyBudget {
-        drawBudget(budget, used: column.amount, in: plot, centerX: x, width: barWidth * 0.9)
+        if style == .dailyDollars, let difference = budgetDifference(for: column) {
+          let magnitude = abs(difference)
+          let amount = magnitude >= 1_000 ? valueText(magnitude) : AgentPlanBalance.dollars(magnitude)
+          let differenceFont = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .semibold)
+          drawText(
+            (difference < 0 ? "−" : "+") + amount, font: differenceFont,
+            color: difference < 0 ? QuotaPopoverColors.overBudget : QuotaPopoverColors.withinBudget,
+            alignedAt: NSPoint(x: x, y: valueY + Self.budgetLabelSpacing)
+          )
+        }
       }
     }
   }
 
-  /// 在金额文字绘制后画出预算短线，超出为红、未超为绿、用量未知为灰；重叠时短线盖在文字上。
-  /// - Parameters:
-  ///   - budget: 当天的固定预算，零预算与图表基线对齐。
-  ///   - used: 包含加量包的总用量，空值表示尚不能判断是否超出。
-  ///   - plot: 图表的绘图区，预算和柱高复用相同纵轴。
-  ///   - centerX: 当前列的水平中心。
-  ///   - width: 短线的总长度，略短于柱子。
-  private func drawBudget(
-    _ budget: AgentPlanDailyBudget, used: Double?, in plot: NSRect, centerX: CGFloat, width: CGFloat
-  ) {
-    let y = (plot.minY + plot.height * CGFloat(budget.amount / axisMaximum)).rounded() + 0.5
-    let halfWidth = width / 2
-    let path = NSBezierPath()
-    path.move(to: NSPoint(x: centerX - halfWidth, y: y))
-    path.line(to: NSPoint(x: centerX + halfWidth, y: y))
-    let color = used.map { value in
-      value - budget.amount >= Self.budgetEqualityTolerance
-        ? QuotaPopoverColors.overBudget : QuotaPopoverColors.withinBudget
-    } ?? QuotaPopoverColors.secondaryText.withAlphaComponent(0.44)
-    color.setStroke()
-    path.lineWidth = 1.5
-    path.stroke()
+  /// 用固定预算减去总用量，正数是剩余、负数是超支。缺少任一数据时不显示差额。
+  /// - Parameter column: 当天图表列，包含美元预算和计入加量包的实际用量。
+  private func budgetDifference(for column: UsageColumn) -> Double? {
+    guard let budget = column.dailyBudget, let used = column.amount else { return nil }
+    let difference = budget.amount - used
+    return abs(difference) < Self.budgetEqualityTolerance ? 0 : difference
   }
 
   /// 将 value 转为短刻度，大额用量在悬停时仍可查看完整小数。
@@ -412,10 +407,9 @@ final class QuotaUsageChartView: NSView {
       guard style == .dailyDollars, let budget = column.dailyBudget else { return "\(dateText)，\(usage)" }
       let title = AgentPlanWorkdayBudget.isWorkday(column.date)
         ? (budget.isBackfilled ? "当日预算（估算）" : "当日预算") : "周末未分配预算"
-      let comparison = column.amount.map { value in
-        let difference = value - budget.amount
-        if abs(difference) < Self.budgetEqualityTolerance { return "，与预算持平" }
-        return "，\(difference > 0 ? "超出" : "低于")预算 \(money(abs(difference))) USD"
+      let comparison = budgetDifference(for: column).map { difference in
+        if difference == 0 { return "，与预算持平" }
+        return "，\(difference < 0 ? "超出" : "低于")预算 \(money(abs(difference))) USD"
       } ?? ""
       return "\(dateText)，\(usage)，\(title) \(money(budget.amount)) USD\(comparison)"
     }

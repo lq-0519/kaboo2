@@ -46,6 +46,8 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate, NSToo
 
   /// 选择菜单栏只显示公司余额，或在每行的余额左侧同时显示今日已用。
   private let planDisplayMode = NSPopUpButton()
+  /// 选择公司菜单栏只显示 USD、只显示百分比，或同时显示两者。
+  private let planUnit = NSPopUpButton()
   /// 切换菜单栏中公司额度的美元行和百分比行的上下顺序。
   private let planOrder = NSPopUpButton()
   /// 独立刷新周期，单位为秒。
@@ -563,6 +565,13 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate, NSToo
     planDisplayMode.target = self
     planDisplayMode.action = #selector(planDisplayModeChanged)
     planDisplayMode.setAccessibilityLabel("Agent Plan 菜单栏显示方式")
+    for unit in AgentPlanMenuBarUnit.allCases {
+      planUnit.addItem(withTitle: unit.displayName)
+      planUnit.lastItem?.representedObject = unit.rawValue
+    }
+    planUnit.target = self
+    planUnit.action = #selector(planUnitChanged)
+    planUnit.setAccessibilityLabel("Agent Plan 菜单栏显示单位")
     planOrder.addItems(withTitles: ["美元在上，百分比在下", "百分比在上，美元在下"])
     planOrder.target = self
     planOrder.action = #selector(planOrderChanged)
@@ -590,6 +599,7 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate, NSToo
     }
     let planGrid = settingsGrid(rows: [
       [settingLabel("显示方式"), trailingControls([planDisplayMode])],
+      [settingLabel("显示单位"), trailingControls([planUnit])],
       [settingLabel("显示顺序"), trailingControls([planOrder])],
       [settingLabel("额度刷新"), trailingControls([planSeconds, settingLabel("秒")])],
     ])
@@ -874,6 +884,15 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate, NSToo
     store.planShowsTodayUsage = planDisplayMode.indexOfSelectedItem == 1
   }
 
+  /// 保存所选单位并立即重绘菜单栏；单单位模式下暂时禁用顺序选项，但不清除已保存的顺序。
+  @objc private func planUnitChanged() {
+    guard let value = planUnit.selectedItem?.representedObject as? String,
+      let unit = AgentPlanMenuBarUnit(rawValue: value)
+    else { return }
+    store.planMenuBarUnit = unit
+    planOrder.isEnabled = unit == .both
+  }
+
   /// 保存选中的上下顺序，使用已有的月额度立即重绘菜单栏，无需重新查询。
   @objc private func planOrderChanged() {
     store.planPercentFirst = planOrder.indexOfSelectedItem == 1
@@ -933,6 +952,11 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate, NSToo
     personalQuotaPopoverSwitch.state = store.showsPersonalQuotaInPopover ? .on : .off
     agentPlanPopoverSwitch.state = store.showsAgentPlanInPopover ? .on : .off
     planDisplayMode.selectItem(at: store.planShowsTodayUsage ? 1 : 0)
+    let unit = store.planMenuBarUnit
+    if let index = planUnit.itemArray.firstIndex(where: { ($0.representedObject as? String) == unit.rawValue }) {
+      planUnit.selectItem(at: index)
+    }
+    planOrder.isEnabled = unit == .both
     planOrder.selectItem(at: store.planPercentFirst ? 1 : 0)
     if planSeconds.currentEditor() == nil { planSeconds.integerValue = store.planInterval }
     renderPlanStatus()

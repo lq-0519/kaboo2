@@ -186,26 +186,28 @@ enum MenuBarQuotaImage {
     return image
   }
 
-  /// 在 22 点高的菜单栏图像内等分两行，按字形实际边界居中，避免美元符号和百分号互相挤压。
-  /// - 参数 upper：按用户顺序放在上行的美元或百分比文本，可以包含今日已用与剩余，查询异常时带警告。
-  /// - 参数 lower：另一单位的展示文本，与上行使用相同字号和颜色。
-  /// - 参数 percent：公司剩余百分比，用于计算两行的动态颜色。为空时整张图跟随系统菜单栏颜色。
-  /// - 参数 personalSevenDay：同时使用个人额度时显示在左侧的个人 7 天剩余比例，为空时不占宽度。
+  /// 在 22 点高的菜单栏图像内按字形边界居中绘制公司额度；只显示一个单位时将该行垂直居中。
+  /// - Parameters:
+  ///   - upper: 单行或双行模式的首行，可以包含今日已用与剩余，查询异常时带警告。
+  ///   - lower: 双行模式下另一单位的文本；单行模式时为空。
+  ///   - percent: 公司剩余百分比，用于计算动态颜色；为空时整张图跟随系统菜单栏颜色。
+  ///   - personalSevenDay: 同时使用个人额度时显示在左侧的个人 7 天剩余比例，为空时不占宽度。
   static func agentPlan(
-    upper: String, lower: String, percent: Double?, personalSevenDay: String?
+    upper: String, lower: String?, percent: Double?, personalSevenDay: String?
   ) -> NSImage {
     let tint = percent.flatMap(quotaColor)
-    let font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
+    let font = NSFont.monospacedDigitSystemFont(ofSize: lower == nil ? 13 : 11.5, weight: .medium)
     let top = textLine(upper, font: font, color: tint ?? .black)
-    let bottom = textLine(lower, font: font, color: tint ?? .black)
+    let bottom = lower.map { textLine($0, font: font, color: tint ?? .black) }
     let topBounds = glyphBounds(of: top)
-    let bottomBounds = glyphBounds(of: bottom)
+    let bottomBounds = bottom.map { glyphBounds(of: $0) } ?? .zero
     // 给满额和常见的三位数美元余额预留宽度，减少余额变化时相邻图标的移动。
     let reserved = maximumTextWidth(["100.00%", "$888.88"], font: font)
     let planWidth = ceil(max(reserved, topBounds.width, bottomBounds.width)) + 2
     let personal = personalSevenDay.map { value in
       let neutral = tint == nil ? NSColor.black : NSColor.controlTextColor
-      let title = textLine(value, font: font, color: neutral)
+      let personalFont = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
+      let title = textLine(value, font: personalFont, color: neutral)
       let caption = textLine("个人 7 天", font: .systemFont(ofSize: 9, weight: .medium), color: neutral)
       let width = ceil(max(glyphBounds(of: title).width, glyphBounds(of: caption).width))
       return (title: title, caption: caption, width: width)
@@ -224,9 +226,11 @@ enum MenuBarQuotaImage {
           width: personal.width, regionMinY: 0, regionHeight: 11, in: context)
       }
       draw(top, bounds: topBounds, origin: planOrigin, width: planWidth,
-        regionMinY: 11, regionHeight: 11, in: context)
-      draw(bottom, bounds: bottomBounds, origin: planOrigin, width: planWidth,
-        regionMinY: 0, regionHeight: 11, in: context)
+        regionMinY: bottom == nil ? 0 : 11, regionHeight: bottom == nil ? 22 : 11, in: context)
+      if let bottom {
+        draw(bottom, bounds: bottomBounds, origin: planOrigin, width: planWidth,
+          regionMinY: 0, regionHeight: 11, in: context)
+      }
       return true
     }
     image.isTemplate = tint == nil

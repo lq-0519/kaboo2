@@ -10,7 +10,7 @@ final class AgentPlanView: NSStackView {
   private let hourlyDetail = NSTextField(labelWithString: "暂无用量数据")
   /// 在日图上方显示当前基础余额折算的工作日日均金额和剩余工作日。
   private let budget = NSTextField(labelWithString: "")
-  /// 七天用量按北京时间自然日分桶。
+  /// 七天用量按北京时间自然日分桶，柱顶依次展示用量和预算差额。
   private let chart = QuotaUsageChartView(style: .dailyDollars)
   /// 展示月度基础余额与百分比。
   private let remaining = NSTextField(labelWithString: "")
@@ -46,7 +46,7 @@ final class AgentPlanView: NSStackView {
       label.textColor = QuotaPopoverColors.secondaryText
     }
     budget.toolTip = "建议从北京时间明天起算，只看基础额度：当天没超就先留出当天预算，超出后按当前基础余额平分。"
-      + "图中短线仍按包含加量包的总用量比较：红色超出，绿色未超，灰色暂无用量。"
+      + "柱顶差额以 USD 计，按含加量包的总用量比较：绿色 + 表示尚余，红色 − 表示超出。"
     hourlyDetail.alignment = .right
     hourlyChart.onHourHoverChange = { [weak self] detail in
       guard let self else { return }
@@ -70,7 +70,7 @@ final class AgentPlanView: NSStackView {
     setCustomSpacing(12, after: chart)
     setCustomSpacing(10, after: status)
     hourlyChart.heightAnchor.constraint(equalToConstant: 84).isActive = true
-    chart.heightAnchor.constraint(equalToConstant: 105).isActive = true
+    chart.heightAnchor.constraint(equalToConstant: 117).isActive = true
     progress.heightAnchor.constraint(equalToConstant: 6).isActive = true
   }
 

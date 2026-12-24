@@ -78,6 +78,27 @@ enum MenuBarQuotaDisplayStyle: String, CaseIterable {
   }
 }
 
+/// 选择 Agent Plan 在菜单栏显示的单位，保存稳定值以便重启后恢复。
+enum AgentPlanMenuBarUnit: String, CaseIterable {
+  /// 默认同时显示 USD 和百分比，按已保存的顺序分为两行。
+  case both
+
+  /// 仅显示一行美元金额。
+  case usd
+
+  /// 仅显示一行百分比。
+  case percentage
+
+  /// 设置下拉菜单中用于区分三种显示单位的名称。
+  var displayName: String {
+    switch self {
+    case .both: return "USD 和百分比"
+    case .usd: return "仅 USD"
+    case .percentage: return "仅百分比"
+    }
+  }
+}
+
 /// Selects the meaning of the secondary menu-bar row for both quota windows.
 /// Raw values are persisted so the user's choice survives app restarts and future label changes.
 enum MenuBarTimeDisplayMode: String, CaseIterable {

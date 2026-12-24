@@ -32,7 +32,18 @@ final class CodexQuotaStore {
   private(set) var planLocalError: String?
   /// 只更新设置中的联动提示，保留输入中的窗口数字。
   var onProviderChange: (() -> Void)?
-  /// 公司额度始终显示美元和百分比。沿用旧偏好，把原来单独显示的单位放在上行，默认美元在上。
+  /// 保存公司菜单栏显示的单位；没有有效偏好时保留原有的双行显示，改动仅触发重绘。
+  var planMenuBarUnit: AgentPlanMenuBarUnit {
+    get {
+      let stored = UserDefaults.standard.string(forKey: "agentPlan.menuBarUnit")
+      return stored.flatMap(AgentPlanMenuBarUnit.init(rawValue:)) ?? .both
+    }
+    set {
+      UserDefaults.standard.set(newValue.rawValue, forKey: "agentPlan.menuBarUnit")
+      onChange?()
+    }
+  }
+  /// 两种单位同时显示时，沿用已保存的上下顺序；默认美元在上。
   var planPercentFirst: Bool {
     get { UserDefaults.standard.bool(forKey: "agentPlan.percent") }
     set {

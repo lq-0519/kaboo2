@@ -73,7 +73,7 @@ struct AgentPlanWorkdayBudget {
   }
 }
 
-/// 一根日柱对应的固定预算，独立于实时变化的剩余工作日日均建议。
+/// 一根日柱对应的固定预算，用于展示预算差额及计算未来工作日的建议。
 struct AgentPlanDailyBudget: Codable, Equatable {
   /// 当日预算金额，周末为零；用图表的总用量判断是否超过它。
   let amount: Double
