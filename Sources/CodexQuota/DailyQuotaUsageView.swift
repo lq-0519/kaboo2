@@ -344,9 +344,6 @@ final class QuotaUsageChartView: NSView {
         }
         barTop = bar.maxY
       }
-      if style == .dailyDollars, let budget = column.dailyBudget {
-        drawBudget(budget, used: column.amount, in: plot, centerX: x, width: barWidth * 0.9)
-      }
       if !hourly, column.amount != nil || style == .dailyDollars {
         let valueColor = column.amount == nil ? labelColor
           : (isLatest ? QuotaPopoverColors.accentText : QuotaPopoverColors.primaryText)
@@ -355,10 +352,13 @@ final class QuotaUsageChartView: NSView {
           alignedAt: NSPoint(x: x, y: barTop + 9)
         )
       }
+      if style == .dailyDollars, let budget = column.dailyBudget {
+        drawBudget(budget, used: column.amount, in: plot, centerX: x, width: barWidth * 0.9)
+      }
     }
   }
 
-  /// 在金额文字绘制前画出预算短线，超出为红、未超为绿、用量未知为灰；重叠时文字盖在线上。
+  /// 在金额文字绘制后画出预算短线，超出为红、未超为绿、用量未知为灰；重叠时短线盖在文字上。
   /// - Parameters:
   ///   - budget: 当天的固定预算，零预算与图表基线对齐。
   ///   - used: 包含加量包的总用量，空值表示尚不能判断是否超出。
@@ -378,7 +378,7 @@ final class QuotaUsageChartView: NSView {
         ? QuotaPopoverColors.overBudget : QuotaPopoverColors.withinBudget
     } ?? QuotaPopoverColors.secondaryText.withAlphaComponent(0.44)
     color.setStroke()
-    path.lineWidth = 1.25
+    path.lineWidth = 1.5
     path.stroke()
   }
 
