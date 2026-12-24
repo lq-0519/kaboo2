@@ -45,7 +45,7 @@ final class AgentPlanView: NSStackView {
       label.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
       label.textColor = QuotaPopoverColors.secondaryText
     }
-    budget.toolTip = "北京时间，当前基础余额按重置前的周一至周五平分，今天是工作日就计入。"
+    budget.toolTip = "北京时间，当前基础余额按明天起到重置前的工作日（周一至周五）平分，不含今天。"
       + "短线是当日预算：红色超出，绿色未超，灰色暂无用量。比较包含加量包的总用量。"
     hourlyDetail.alignment = .right
     hourlyChart.onHourHoverChange = { [weak self] detail in

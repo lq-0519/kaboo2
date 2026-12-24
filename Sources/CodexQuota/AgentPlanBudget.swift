@@ -3,19 +3,21 @@ import Foundation
 
 /// 将当前基础额度余额分配给重置前的北京时间工作日。周末不参与，法定节假日不额外扣除。
 struct AgentPlanWorkdayBudget {
-  /// 重置前还有可用时间的工作日数，今天是工作日时也计入。
+  /// 从北京时间明天起到重置前还有可用时间的工作日数，不含今天。
   let workdays: Int
 
   /// 每个剩余工作日可分配的美元金额；重置前无工作日时为空。
   let amount: Double?
 
-  /// 按最新基础余额计算实时建议。已过期或尚无余额时不显示建议。
+  /// 将最新基础余额平分到明天起的剩余工作日。已过期或尚无余额时不显示建议。
   /// - Parameters:
   ///   - balance: 本席位最近一次成功获取的基础额度余额和重置时间。
   ///   - now: 展示时刻，用于确定今天和余额是否已跨过重置时间。
   static func recommendation(balance: AgentPlanBalance?, now: Date) -> Self? {
-    guard let balance, now < balance.reset else { return nil }
-    let days = count(from: now, until: balance.reset)
+    guard let balance, now < balance.reset,
+      let tomorrow = AgentPlanTrend.calendar.dateInterval(of: .day, for: now)?.end
+    else { return nil }
+    let days = count(from: tomorrow, until: balance.reset)
     return Self(workdays: days, amount: days > 0 ? balance.remaining / Double(days) : nil)
   }
 
