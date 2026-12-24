@@ -222,7 +222,7 @@ enum MenuBarQuotaImage {
     let (top, bottom) = glyphHeight > 20 ? makeLines(size: fontSize * 20 / glyphHeight) : requested
     let topBounds = glyphBounds(of: top)
     let bottomBounds = bottom.map { glyphBounds(of: $0) } ?? .zero
-    let planWidth = ceil(max(topBounds.width, bottomBounds.width)) + 2
+    let planWidth = ceil(max(topBounds.width, bottomBounds.width))
     let bottomHeight = bottom == nil ? 0 : min(max(11, bottomBounds.height + 1), 21 - topBounds.height)
     let personal = personalSevenDay.map { value in
       let personalFont = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)

@@ -5,9 +5,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   /// Variable-width status item containing available quota values and their selected reset times.
   private var statusItem: NSStatusItem!
 
-  /// 菜单栏图像之外总共保留的水平点击留白，两侧各占一半。
-  private static let statusItemHorizontalPadding: CGFloat = 4
-
   /// Observes effective menu-bar appearance so non-template status colors retain native contrast.
   private var statusAppearanceObservation: NSKeyValueObservation?
 
@@ -189,7 +186,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             percent: color, personalSevenDay: personal)
           button.title = ""
           button.image = image
-          statusItem.length = image.size.width + Self.statusItemHorizontalPadding
+          statusItem.length = image.size.width
         }
         lastStatusPresentationKey = key
       }
@@ -254,7 +251,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         lastStatusPresentationKey = presentationKey
         button.title = ""
         button.image = image
-        statusItem.length = image.size.width + Self.statusItemHorizontalPadding
+        statusItem.length = image.size.width
       }
     }
 
