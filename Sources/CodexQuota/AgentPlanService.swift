@@ -66,8 +66,6 @@ struct AgentPlanTrend {
 
   /// 最近七个自然日，由早到晚排列。
   var days: [UsageColumn]
-  /// 服务端在整个区间内返回的合计金额。
-  let total: Double
   /// 统计区间是否仍有尚未结算的用量。
   let partial: Bool
   /// 日桶用量相加是否等于服务端趋势合计，独立于今日是否仍在统计。
@@ -217,7 +215,7 @@ final class AgentPlanService {
       let emptyAmount: Double? = consistent && (!partial || date < today) ? 0 : nil
       return values[date] ?? UsageColumn(date: date, amount: emptyAmount, baseAmount: emptyAmount)
     }
-    return AgentPlanTrend(days: days, total: total, partial: partial, amountsReconcile: consistent)
+    return AgentPlanTrend(days: days, partial: partial, amountsReconcile: consistent)
   }
 
   /// 按小时拉取覆盖展示窗口的自然日，核对趋势合计后仅为已覆盖的缺桶补零。

@@ -12,8 +12,6 @@ final class AgentPlanView: NSStackView {
   private let budget = NSTextField(labelWithString: "")
   /// 七天用量按北京时间自然日分桶。
   private let chart = QuotaUsageChartView(style: .dailyDollars)
-  /// 区间累计使用接口返回合计。
-  private let total = NSTextField(labelWithString: "")
   /// 展示月度基础余额与百分比。
   private let remaining = NSTextField(labelWithString: "")
   /// 以剩余比例绘制，和个人额度进度方向保持一致。
@@ -35,15 +33,15 @@ final class AgentPlanView: NSStackView {
     spacing = 6
     let title = NSTextField(labelWithString: "Agent Plan · 公司")
     let hourlyTitle = NSTextField(labelWithString: "近 \(AgentPlanHourlyUsage.hourCount) 小时用量")
-    let zone = NSTextField(labelWithString: "北京时间 · USD")
+    let dailyTitle = NSTextField(labelWithString: "近 7 天用量")
     let base = NSTextField(labelWithString: "本月基础额度")
-    for label in [title, today, hourlyTitle, base, remaining] {
+    for label in [title, today, hourlyTitle, dailyTitle, base, remaining] {
       label.font = .monospacedDigitSystemFont(ofSize: 13, weight: .semibold)
       label.textColor = QuotaPopoverColors.primaryText
     }
     title.font = .systemFont(ofSize: 14, weight: .semibold)
     today.textColor = QuotaPopoverColors.accentText
-    for label in [hourlyDetail, budget, total, zone, used, booster, status] {
+    for label in [hourlyDetail, budget, used, booster, status] {
       label.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
       label.textColor = QuotaPopoverColors.secondaryText
     }
@@ -57,18 +55,19 @@ final class AgentPlanView: NSStackView {
     }
     let header = NSStackView(views: [title, NSView(), today])
     let hourlyHeader = NSStackView(views: [hourlyTitle, NSView(), hourlyDetail])
-    let footer = NSStackView(views: [zone, NSView(), total])
     let amount = NSStackView(views: [base, NSView(), remaining])
-    for row in [header, hourlyHeader, footer, amount] { row.alignment = .firstBaseline }
+    for row in [header, hourlyHeader, amount] { row.alignment = .firstBaseline }
     for item: NSView in [
-      header, hourlyHeader, hourlyChart, budget, chart, footer, amount, progress, used, booster, status,
+      header, hourlyHeader, hourlyChart, dailyTitle, budget, chart, amount, progress, used, booster, status,
       localDetails,
     ] {
       addArrangedSubview(item)
       item.widthAnchor.constraint(equalTo: widthAnchor).isActive = true
     }
     setCustomSpacing(12, after: hourlyChart)
-    setCustomSpacing(12, after: footer)
+    setCustomSpacing(3, after: dailyTitle)
+    setCustomSpacing(0, after: budget)
+    setCustomSpacing(12, after: chart)
     setCustomSpacing(10, after: status)
     hourlyChart.heightAnchor.constraint(equalToConstant: 84).isActive = true
     chart.heightAnchor.constraint(equalToConstant: 105).isActive = true
@@ -90,14 +89,13 @@ final class AgentPlanView: NSStackView {
     hourlyChart.isHidden = hours.isEmpty
     hourlyChart.update(hours)
     let recommendation = AgentPlanWorkdayBudget.recommendation(balance: balance, now: now)
-    budget.isHidden = recommendation == nil
+    budget.isHidden = recommendation == nil && trend != nil
     budget.stringValue = recommendation.map { recommendation in
       guard let amount = recommendation.amount else { return "重置前无工作日" }
       return "建议 \(money(amount)) USD/工作日 · 重置前还剩 \(recommendation.workdays) 个工作日"
-    } ?? ""
+    } ?? (trend == nil ? "暂无用量数据" : "")
     chart.isHidden = trend == nil
     chart.update(trend?.days ?? [])
-    total.stringValue = trend.map { "近 7 天合计 \(money($0.total)) USD" } ?? "尚无用量数据"
     remaining.stringValue = balance.map { "剩余 \(money($0.remaining)) USD · \($0.title(percent: true))" } ?? "—"
     progress.update(remainingPercent: balance?.window.remainingPercent ?? 0, color: .systemIndigo)
     used.stringValue = balance.map { "已用 \(money($0.used)) / \(money($0.total)) USD" } ?? ""
