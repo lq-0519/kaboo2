@@ -127,9 +127,6 @@ final class QuotaUsageChartView: NSView {
   /// 给左侧纵轴刻度预留宽度，绘图和列热区都从刻度右侧开始。
   private let axisWidth: CGFloat = 44
 
-  /// 忽略浮点舍入误差，避免相等的预算显示成微量超支。
-  private static let budgetEqualityTolerance = 0.000000001
-
   /// 公司日图的差额数字与实际用量数字之间的行距，也是图顶多留的空间。
   private static let budgetLabelSpacing: CGFloat = 12
 
@@ -355,7 +352,7 @@ final class QuotaUsageChartView: NSView {
           column.amount.map(valueText) ?? "—", font: font, color: valueColor,
           alignedAt: NSPoint(x: x, y: valueY)
         )
-        if style == .dailyDollars, let difference = budgetDifference(for: column) {
+        if style == .dailyDollars, let difference = column.budgetDifference {
           let magnitude = abs(difference)
           let amount = magnitude >= 1_000 ? valueText(magnitude) : AgentPlanBalance.dollars(magnitude)
           let differenceFont = NSFont.monospacedDigitSystemFont(ofSize: 9, weight: .semibold)
@@ -367,14 +364,6 @@ final class QuotaUsageChartView: NSView {
         }
       }
     }
-  }
-
-  /// 用固定预算减去总用量，正数是剩余、负数是超支。缺少任一数据时不显示差额。
-  /// - Parameter column: 当天图表列，包含美元预算和计入加量包的实际用量。
-  private func budgetDifference(for column: UsageColumn) -> Double? {
-    guard let budget = column.dailyBudget, let used = column.amount else { return nil }
-    let difference = budget.amount - used
-    return abs(difference) < Self.budgetEqualityTolerance ? 0 : difference
   }
 
   /// 将 value 转为短刻度，大额用量在悬停时仍可查看完整小数。
@@ -407,7 +396,7 @@ final class QuotaUsageChartView: NSView {
       guard style == .dailyDollars, let budget = column.dailyBudget else { return "\(dateText)，\(usage)" }
       let title = AgentPlanWorkdayBudget.isWorkday(column.date)
         ? (budget.isBackfilled ? "当日预算（估算）" : "当日预算") : "周末未分配预算"
-      let comparison = budgetDifference(for: column).map { difference in
+      let comparison = column.budgetDifference.map { difference in
         if difference == 0 { return "，与预算持平" }
         return "，\(difference < 0 ? "超出" : "低于")预算 \(money(abs(difference))) USD"
       } ?? ""

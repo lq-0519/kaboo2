@@ -43,6 +43,24 @@ final class CodexQuotaStore {
       onChange?()
     }
   }
+  /// Agent Plan 菜单栏支持 9 至 16 磅的字号，每 0.5 磅一档。
+  static let planMenuBarFontSizes = (18...32).map { Double($0) / 2 }
+
+  /// 保存 Agent Plan 的独立菜单栏字号；空值沿用双行或单行的默认字号，修改后立即重绘。
+  var planMenuBarFontSize: Double? {
+    get {
+      let stored = UserDefaults.standard.double(forKey: Self.planMenuBarFontSizeKey)
+      return Self.planMenuBarFontSizes.contains(stored) ? stored : nil
+    }
+    set {
+      if let newValue, Self.planMenuBarFontSizes.contains(newValue) {
+        UserDefaults.standard.set(newValue, forKey: Self.planMenuBarFontSizeKey)
+      } else {
+        UserDefaults.standard.removeObject(forKey: Self.planMenuBarFontSizeKey)
+      }
+      onChange?()
+    }
+  }
   /// 两种单位同时显示时，沿用已保存的上下顺序；默认美元在上。
   var planPercentFirst: Bool {
     get { UserDefaults.standard.bool(forKey: "agentPlan.percent") }
@@ -94,6 +112,9 @@ final class CodexQuotaStore {
 
   /// Persisted key for the menu-bar percentage font size.
   private static let menuBarFontSizeKey = "menuBarFontSize"
+
+  /// 独立保存公司菜单栏字号，避免影响个人额度栏的字号设置。
+  private static let planMenuBarFontSizeKey = "agentPlan.menuBarFontSize"
 
   /// Persisted key controlling quota-driven menu-bar text and pie colors.
   private static let menuBarDynamicColorsKey = "menuBarDynamicColorsEnabled"

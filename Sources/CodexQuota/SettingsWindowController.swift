@@ -50,6 +50,8 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate, NSToo
   private let planUnit = NSPopUpButton()
   /// 切换菜单栏中公司额度的美元行和百分比行的上下顺序。
   private let planOrder = NSPopUpButton()
+  /// 选择公司额度在菜单栏的字号，可恢复按行数使用默认值。
+  private let planFontSize = NSPopUpButton()
   /// 独立刷新周期，单位为秒。
   private let planSeconds = NSTextField()
   /// 选择要编辑的 Agent Plan 模型，不切换 Codex 当前会话的模型。
@@ -576,6 +578,14 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate, NSToo
     planOrder.target = self
     planOrder.action = #selector(planOrderChanged)
     planOrder.setAccessibilityLabel("Agent Plan 菜单栏显示顺序")
+    planFontSize.addItem(withTitle: "自动（默认）")
+    for size in CodexQuotaStore.planMenuBarFontSizes {
+      planFontSize.addItem(withTitle: String(format: "%g 磅", size))
+      planFontSize.lastItem?.representedObject = size
+    }
+    planFontSize.target = self
+    planFontSize.action = #selector(planFontSizeChanged)
+    planFontSize.setAccessibilityLabel("Agent Plan 菜单栏字号")
     configureNumberField(planSeconds, minimum: 10, maximum: 86400, action: #selector(planIntervalChanged))
     planSeconds.setAccessibilityLabel("Agent Plan 刷新秒数")
     planModels.target = self
@@ -601,6 +611,7 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate, NSToo
       [settingLabel("显示方式"), trailingControls([planDisplayMode])],
       [settingLabel("显示单位"), trailingControls([planUnit])],
       [settingLabel("显示顺序"), trailingControls([planOrder])],
+      [settingLabel("菜单栏字号"), trailingControls([planFontSize])],
       [settingLabel("额度刷新"), trailingControls([planSeconds, settingLabel("秒")])],
     ])
     let windowGrid = settingsGrid(rows: [
@@ -898,6 +909,11 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate, NSToo
     store.planPercentFirst = planOrder.indexOfSelectedItem == 1
   }
 
+  /// 保存 Agent Plan 字号并立即重绘；选择自动时清除自定义字号，恢复原有默认值。
+  @objc private func planFontSizeChanged() {
+    store.planMenuBarFontSize = planFontSize.selectedItem?.representedObject as? Double
+  }
+
   /// 保存员工额度刷新秒数，并回显限制范围后的实际值。
   @objc private func planIntervalChanged() {
     store.planInterval = planSeconds.integerValue
@@ -958,6 +974,9 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate, NSToo
     }
     planOrder.isEnabled = unit == .both
     planOrder.selectItem(at: store.planPercentFirst ? 1 : 0)
+    let size = store.planMenuBarFontSize
+    let sizeIndex = planFontSize.itemArray.firstIndex { ($0.representedObject as? Double) == size }
+    planFontSize.selectItem(at: sizeIndex ?? 0)
     if planSeconds.currentEditor() == nil { planSeconds.integerValue = store.planInterval }
     renderPlanStatus()
     renderGreeting()

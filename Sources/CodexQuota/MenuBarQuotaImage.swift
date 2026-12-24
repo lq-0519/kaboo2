@@ -190,29 +190,48 @@ enum MenuBarQuotaImage {
   /// - Parameters:
   ///   - upper: 单行或双行模式的首行，可以包含今日已用与剩余，查询异常时带警告。
   ///   - lower: 双行模式下另一单位的文本；单行模式时为空。
-  ///   - percent: 公司剩余百分比，用于计算动态颜色；为空时整张图跟随系统菜单栏颜色。
+  ///   - fontSize: 公司数字的目标字号，双行字形过高时适当缩小以免重叠。
+  ///   - highlightedUsage: 超预算的今日 USD 位于哪一行以及其 UTF-16 字符范围，不包含余额或分隔符。
+  ///   - percent: 公司剩余百分比，用于计算动态颜色；为空时其余文字使用系统文字颜色。
   ///   - personalSevenDay: 同时使用个人额度时显示在左侧的个人 7 天剩余比例，为空时不占宽度。
   static func agentPlan(
-    upper: String, lower: String?, percent: Double?, personalSevenDay: String?
+    upper: String, lower: String?, fontSize: CGFloat, highlightedUsage: (isUpper: Bool, range: NSRange)?,
+    percent: Double?, personalSevenDay: String?
   ) -> NSImage {
     let tint = percent.flatMap(quotaColor)
-    let font = NSFont.monospacedDigitSystemFont(ofSize: lower == nil ? 13 : 11.5, weight: .medium)
-    let top = textLine(upper, font: font, color: tint ?? .black)
-    let bottom = lower.map { textLine($0, font: font, color: tint ?? .black) }
+    let isTemplate = tint == nil && highlightedUsage == nil
+    let neutral = isTemplate
+      ? NSColor.black : (NSColor.controlTextColor.usingColorSpace(.sRGB) ?? .controlTextColor)
+    let color = tint ?? neutral
+    let topHighlight = highlightedUsage.flatMap { $0.isUpper ? $0.range : nil }
+    let bottomHighlight = highlightedUsage.flatMap { $0.isUpper ? nil : $0.range }
+
+    /// 按字号生成两行带局部颜色的字形，供测量与最终绘制复用。
+    /// - Parameter size: 当前尝试的字号，必要时按 22 点画布高度缩小。
+    func makeLines(size: CGFloat) -> (CTLine, CTLine?) {
+      let font = NSFont.monospacedDigitSystemFont(ofSize: size, weight: .medium)
+      return (
+        textLine(upper, font: font, color: color, redRange: topHighlight),
+        lower.map { textLine($0, font: font, color: color, redRange: bottomHighlight) }
+      )
+    }
+
+    let requested = makeLines(size: fontSize)
+    let glyphHeight = glyphBounds(of: requested.0).height
+      + (requested.1.map { glyphBounds(of: $0).height } ?? 0)
+    let (top, bottom) = glyphHeight > 20 ? makeLines(size: fontSize * 20 / glyphHeight) : requested
     let topBounds = glyphBounds(of: top)
     let bottomBounds = bottom.map { glyphBounds(of: $0) } ?? .zero
-    // 给满额和常见的三位数美元余额预留宽度，减少余额变化时相邻图标的移动。
-    let reserved = maximumTextWidth(["100.00%", "$888.88"], font: font)
-    let planWidth = ceil(max(reserved, topBounds.width, bottomBounds.width)) + 2
+    let planWidth = ceil(max(topBounds.width, bottomBounds.width)) + 2
+    let bottomHeight = bottom == nil ? 0 : min(max(11, bottomBounds.height + 1), 21 - topBounds.height)
     let personal = personalSevenDay.map { value in
-      let neutral = tint == nil ? NSColor.black : NSColor.controlTextColor
       let personalFont = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
       let title = textLine(value, font: personalFont, color: neutral)
       let caption = textLine("个人 7 天", font: .systemFont(ofSize: 9, weight: .medium), color: neutral)
       let width = ceil(max(glyphBounds(of: title).width, glyphBounds(of: caption).width))
       return (title: title, caption: caption, width: width)
     }
-    let planOrigin = personal.map { $0.width + 6 } ?? 0
+    let planOrigin = personal.map { $0.width + 4 } ?? 0
     let imageSize = NSSize(width: planOrigin + planWidth, height: 22)
     let image = NSImage(size: imageSize, flipped: false) { _ in
       guard let context = NSGraphicsContext.current?.cgContext else { return false }
@@ -226,28 +245,32 @@ enum MenuBarQuotaImage {
           width: personal.width, regionMinY: 0, regionHeight: 11, in: context)
       }
       draw(top, bounds: topBounds, origin: planOrigin, width: planWidth,
-        regionMinY: bottom == nil ? 0 : 11, regionHeight: bottom == nil ? 22 : 11, in: context)
+        regionMinY: bottomHeight, regionHeight: 22 - bottomHeight, in: context)
       if let bottom {
         draw(bottom, bounds: bottomBounds, origin: planOrigin, width: planWidth,
-          regionMinY: 0, regionHeight: 11, in: context)
+          regionMinY: 0, regionHeight: bottomHeight, in: context)
       }
       return true
     }
-    image.isTemplate = tint == nil
+    image.isTemplate = isTemplate
     return image
   }
 
-  /// Creates a Core Text line with one explicit font and color for deterministic glyph measurement.
-  private static func textLine(_ text: String, font: NSFont, color: NSColor) -> CTLine {
-    CTLineCreateWithAttributedString(
-      NSAttributedString(
-        string: text,
-        attributes: [
-          .font: font,
-          .foregroundColor: color,
-        ]
-      )
-    )
+  /// 创建用于精确测量和绘制的 Core Text 行，需要时只将超预算金额的字符标红。
+  /// - Parameters:
+  ///   - text: 要绘制的完整文本。
+  ///   - font: 整行共用的字形和字号。
+  ///   - color: 未被标红的文字颜色。
+  ///   - redRange: 今日超预算金额的 UTF-16 范围，空值不改变颜色。
+  private static func textLine(_ text: String, font: NSFont, color: NSColor, redRange: NSRange? = nil)
+    -> CTLine
+  {
+    let line = NSMutableAttributedString(string: text, attributes: [.font: font, .foregroundColor: color])
+    if let redRange {
+      let red = NSColor.systemRed.usingColorSpace(.sRGB) ?? .systemRed
+      line.addAttribute(.foregroundColor, value: red, range: redRange)
+    }
+    return CTLineCreateWithAttributedString(line)
   }
 
   /// Returns actual glyph-path bounds so each column tracks visible ink instead of character count.

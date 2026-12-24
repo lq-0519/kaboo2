@@ -5,6 +5,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   /// Variable-width status item containing available quota values and their selected reset times.
   private var statusItem: NSStatusItem!
 
+  /// 菜单栏图像之外总共保留的水平点击留白，两侧各占一半。
+  private static let statusItemHorizontalPadding: CGFloat = 4
+
   /// Observes effective menu-bar appearance so non-template status colors retain native contrast.
   private var statusAppearanceObservation: NSKeyValueObservation?
 
@@ -142,7 +145,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       let dollars = balance?.title(percent: false) ?? "—"
       let percentage = balance?.title(percent: true) ?? "—"
       let showsTodayUsage = store.planShowsTodayUsage
-      let todayAmount = showsTodayUsage ? store.planTrend.map { $0.todayAmount(at: now) ?? 0 } : nil
+      let trend = showsTodayUsage ? store.planTrend : nil
+      let today = trend?.todayColumn(at: now)
+      let todayAmount = trend.map { _ in today?.amount ?? 0 }
       let todayDollars = todayAmount.map { "$" + AgentPlanBalance.dollars($0) } ?? "—"
       let todayPercentage = balance.flatMap { balance in
         todayAmount.map { AgentPlanBalance.percentage($0 / balance.total * 100) }
@@ -150,30 +155,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       let usageSeparator = "\u{2004}/\u{2004}"
       let dollarRow = (
         title: showsTodayUsage ? "\(todayDollars)\(usageSeparator)\(dollars)" : dollars,
-        remaining: dollars, used: todayDollars)
+        remaining: dollars, used: todayDollars, highlightsUsage: (today?.budgetDifference ?? 0) < 0)
       let percentRow = (
         title: showsTodayUsage ? "\(todayPercentage)\(usageSeparator)\(percentage)" : percentage,
-        remaining: percentage, used: todayPercentage)
-      let rows: [(title: String, remaining: String, used: String)]
+        remaining: percentage, used: todayPercentage, highlightsUsage: false)
+      let rows: [(title: String, remaining: String, used: String, highlightsUsage: Bool)]
       switch store.planMenuBarUnit {
       case .both: rows = store.planPercentFirst ? [percentRow, dollarRow] : [dollarRow, percentRow]
       case .usd: rows = [dollarRow]
       case .percentage: rows = [percentRow]
       }
-      let upper = (store.planError == nil ? "" : "⚠ ") + rows[0].title
+      let warning = store.planError == nil ? "" : "⚠ "
+      let upper = warning + rows[0].title
       let lower = rows.dropFirst().first?.title
+      let highlightedUsage = rows.firstIndex { $0.highlightsUsage }.map { index in
+        (
+          isUpper: index == 0,
+          range: NSRange(location: index == 0 ? warning.utf16.count : 0, length: todayDollars.utf16.count)
+        )
+      }
+      let fontSize = store.planMenuBarFontSize ?? (lower == nil ? 13 : 11.5)
       let personal = provider.activity.personal && provider.activity.plan ? sevenDayTitle : nil
       let color = store.menuBarDynamicColorsEnabled ? balance?.window.remainingPercent : nil
       let key = [
-        "AP", upper, lower ?? "", personal ?? "", String(color ?? -1), button.effectiveAppearance.name.rawValue,
+        "AP", upper, lower ?? "", personal ?? "", String(color ?? -1), String(fontSize),
+        highlightedUsage.map { "\($0.isUpper):\($0.range.location):\($0.range.length)" } ?? "",
+        button.effectiveAppearance.name.rawValue,
       ].joined(separator: "|")
       if key != lastStatusPresentationKey {
         button.effectiveAppearance.performAsCurrentDrawingAppearance {
           let image = MenuBarQuotaImage.agentPlan(
-            upper: upper, lower: lower, percent: color, personalSevenDay: personal)
+            upper: upper, lower: lower, fontSize: CGFloat(fontSize), highlightedUsage: highlightedUsage,
+            percent: color, personalSevenDay: personal)
           button.title = ""
           button.image = image
-          statusItem.length = image.size.width + 8
+          statusItem.length = image.size.width + Self.statusItemHorizontalPadding
         }
         lastStatusPresentationKey = key
       }
@@ -238,7 +254,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         lastStatusPresentationKey = presentationKey
         button.title = ""
         button.image = image
-        statusItem.length = image.size.width + 8
+        statusItem.length = image.size.width + Self.statusItemHorizontalPadding
       }
     }
 

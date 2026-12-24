@@ -53,6 +53,13 @@ struct UsageColumn: Equatable {
   var baseAmount: Double? = nil
   /// 公司日图的当日预算标记；个人和小时图不使用。
   var dailyBudget: AgentPlanDailyBudget? = nil
+
+  /// 公司日预算减去含加量包的总用量，供日图和菜单栏共用；缺少数据时为空，忽略微小的浮点误差。
+  var budgetDifference: Double? {
+    guard let dailyBudget, let amount else { return nil }
+    let difference = dailyBudget.amount - amount
+    return abs(difference) < 0.000000001 ? 0 : difference
+  }
 }
 
 /// 公司席位的七天明细和合计，按服务端北京时间切日。
@@ -71,12 +78,18 @@ struct AgentPlanTrend {
   /// 日桶用量相加是否等于服务端趋势合计，独立于今日是否仍在统计。
   let amountsReconcile: Bool
 
-  /// 读取趋势最后一天的总用量（含加量包）；只有日期确实是今天才使用，未返回用量时不当作零。
-  /// - Parameter now: 展示时刻，用于按北京时间判断当前统计日。
-  func todayAmount(at now: Date = Date()) -> Double? {
+  /// 只在趋势最后一列属于北京时间今天时返回它，不把上一天的用量和预算当作今天的。
+  /// - Parameter now: 当前展示时刻，用于按北京时间判断统计日期。
+  func todayColumn(at now: Date) -> UsageColumn? {
     guard let latest = days.last, Self.calendar.isDate(latest.date, inSameDayAs: now)
     else { return nil }
-    return latest.amount
+    return latest
+  }
+
+  /// 读取北京时间今天的总用量（含加量包）；未返回用量时保留空值。
+  /// - Parameter now: 当前展示时刻，用于按北京时间判断统计日期。
+  func todayAmount(at now: Date = Date()) -> Double? {
+    todayColumn(at: now)?.amount
   }
 }
 
