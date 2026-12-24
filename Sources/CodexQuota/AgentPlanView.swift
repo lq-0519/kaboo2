@@ -92,7 +92,7 @@ final class AgentPlanView: NSStackView {
     budget.isHidden = recommendation == nil && trend != nil
     budget.stringValue = recommendation.map { recommendation in
       guard let amount = recommendation.amount else { return "重置前无工作日" }
-      return "建议 \(money(amount)) USD/工作日 · 重置前还剩 \(recommendation.workdays) 个工作日"
+      return "未来 \(recommendation.workdays) 个工作日，建议每天用 \(money(amount)) USD"
     } ?? (trend == nil ? "暂无用量数据" : "")
     chart.isHidden = trend == nil
     chart.update(trend?.days ?? [])
