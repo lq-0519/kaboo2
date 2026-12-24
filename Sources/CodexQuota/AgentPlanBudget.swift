@@ -1,24 +1,52 @@
 import CryptoKit
 import Foundation
 
-/// 将当前基础额度余额分配给重置前的北京时间工作日。周末不参与，法定节假日不额外扣除。
+/// 给今天预留当日预算后，将基础额度分配给重置前的北京时间工作日。法定节假日不额外扣除。
 struct AgentPlanWorkdayBudget {
   /// 从北京时间明天起到重置前还有可用时间的工作日数，不含今天。
   let workdays: Int
 
-  /// 每个剩余工作日可分配的美元金额；重置前无工作日时为空。
+  /// 每个剩余工作日可分配的美元金额；无工作日或预算数据不足时为空。
   let amount: Double?
 
-  /// 将最新基础余额平分到明天起的剩余工作日。已过期或尚无余额时不显示建议。
+  /// 固定日预算或当天基础用量尚未确认、金额暂用余额估算时为真。
+  var isProvisional = false
+
+  /// 明天起的工作日平摊今天用完预算后的余额；今天超预算时改用当前基础余额。
   /// - Parameters:
   ///   - balance: 本席位最近一次成功获取的基础额度余额和重置时间。
+  ///   - trend: 席位的日用量和固定预算，仅使用北京时间当天的数据，不含加量包。
   ///   - now: 展示时刻，用于确定今天和余额是否已跨过重置时间。
-  static func recommendation(balance: AgentPlanBalance?, now: Date) -> Self? {
+  static func recommendation(balance: AgentPlanBalance?, trend: AgentPlanTrend?, now: Date) -> Self? {
+    let calendar = AgentPlanTrend.calendar
     guard let balance, now < balance.reset,
-      let tomorrow = AgentPlanTrend.calendar.dateInterval(of: .day, for: now)?.end
+      let todayInterval = calendar.dateInterval(of: .day, for: now)
     else { return nil }
-    let days = count(from: tomorrow, until: balance.reset)
-    return Self(workdays: days, amount: days > 0 ? balance.remaining / Double(days) : nil)
+    let days = count(from: todayInterval.end, until: balance.reset)
+    let unavailable = Self(workdays: days, amount: nil)
+    guard days > 0, calendar.isDate(balance.fetchedAt, inSameDayAs: now) else { return unavailable }
+    let futureDays = Double(days)
+    guard isWorkday(now) else { return Self(workdays: days, amount: balance.remaining / futureDays) }
+    guard let trend, let today = trend.days.last, today.date == todayInterval.start else {
+      return unavailable
+    }
+
+    if let budget = today.dailyBudget {
+      let openingBalance = budget.openingBalance ?? budget.amount * (futureDays + 1)
+      let afterToday = max(0, openingBalance - budget.amount)
+      if let used = today.baseAmount {
+        let available = used > budget.amount ? balance.remaining : afterToday
+        return Self(workdays: days, amount: available / futureDays)
+      }
+      return Self(
+        workdays: days, amount: min(afterToday, balance.remaining) / futureDays, isProvisional: true)
+    }
+
+    guard trend.amountsReconcile, today.amount == nil || today.baseAmount == 0 else { return unavailable }
+    let estimatedTodayBudget = balance.remaining / (futureDays + 1)
+    return Self(
+      workdays: days, amount: (balance.remaining - estimatedTodayBudget) / futureDays,
+      isProvisional: true)
   }
 
   /// 判断 date 所在的北京时间自然日是否为周一至周五。
@@ -52,6 +80,9 @@ struct AgentPlanDailyBudget: Codable, Equatable {
 
   /// 预算是否在该自然日结束后补算，用于在悬停提示中区分历史估算。
   var isBackfilled = false
+
+  /// 首次算出当日预算时估算的日初基础余额；旧记录没有此字段，可由当日固定预算反推。
+  var openingBalance: Double? = nil
 }
 
 /// 仅由公司额度的串行刷新队列访问。按席位摘要和北京时间自然日保存已确定的预算。
@@ -136,7 +167,8 @@ final class AgentPlanBudgetHistory {
       guard workdays > 0 else { continue }
       let openingBalance = min(balance.total, balance.remaining + spent)
       result[column.date] = AgentPlanDailyBudget(
-        amount: openingBalance / Double(workdays), isBackfilled: column.date < today)
+        amount: openingBalance / Double(workdays), isBackfilled: column.date < today,
+        openingBalance: openingBalance)
     }
     return result
   }

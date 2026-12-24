@@ -45,8 +45,8 @@ final class AgentPlanView: NSStackView {
       label.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
       label.textColor = QuotaPopoverColors.secondaryText
     }
-    budget.toolTip = "北京时间，当前基础余额按明天起到重置前的工作日（周一至周五）平分，不含今天。"
-      + "短线是当日预算：红色超出，绿色未超，灰色暂无用量。比较包含加量包的总用量。"
+    budget.toolTip = "建议从北京时间明天起算，只看基础额度：当天没超就先留出当天预算，超出后按当前基础余额平分。"
+      + "图中短线仍按包含加量包的总用量比较：红色超出，绿色未超，灰色暂无用量。"
     hourlyDetail.alignment = .right
     hourlyChart.onHourHoverChange = { [weak self] detail in
       guard let self else { return }
@@ -88,11 +88,13 @@ final class AgentPlanView: NSStackView {
     let hours = store.planHourlyUsage?.columns(at: now) ?? []
     hourlyChart.isHidden = hours.isEmpty
     hourlyChart.update(hours)
-    let recommendation = AgentPlanWorkdayBudget.recommendation(balance: balance, now: now)
+    let recommendation = AgentPlanWorkdayBudget.recommendation(balance: balance, trend: trend, now: now)
     budget.isHidden = recommendation == nil && trend != nil
     budget.stringValue = recommendation.map { recommendation in
-      guard let amount = recommendation.amount else { return "重置前无工作日" }
+      guard recommendation.workdays > 0 else { return "重置前无工作日" }
+      guard let amount = recommendation.amount else { return "预算数据待更新" }
       return "未来 \(recommendation.workdays) 个工作日，建议每天用 \(money(amount)) USD"
+        + (recommendation.isProvisional ? "（暂估）" : "")
     } ?? (trend == nil ? "暂无用量数据" : "")
     chart.isHidden = trend == nil
     chart.update(trend?.days ?? [])
