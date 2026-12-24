@@ -127,6 +127,12 @@ final class QuotaUsageChartView: NSView {
   /// 给左侧纵轴刻度预留宽度，绘图和列热区都从刻度右侧开始。
   private let axisWidth: CGFloat = 44
 
+  /// 日预算短线的描边宽度，金额标签避让时也使用同一宽度。
+  private static let budgetLineWidth: CGFloat = 2
+
+  /// 忽略浮点舍入误差，预算短线的颜色和悬停比较采用同一容差。
+  private static let budgetEqualityTolerance = 0.000000001
+
   /// 用于绘制和悬停定位的共同绘图区，左侧留给纵轴，下方留给时间标签。
   private var plotRect: NSRect {
     NSRect(
@@ -341,41 +347,51 @@ final class QuotaUsageChartView: NSView {
         }
         barTop = bar.maxY
       }
+      var budgetY: CGFloat?
       if style == .dailyDollars, let budget = column.dailyBudget {
-        drawBudget(budget, in: plot, centerX: x, barWidth: barWidth, barTop: barTop)
+        budgetY = drawBudget(
+          budget, used: column.amount, in: plot, centerX: x, width: min(width * 0.78, barWidth + 10))
       }
-      if !hourly, let value = column.amount {
-        let valueColor = isLatest ? QuotaPopoverColors.accentText : QuotaPopoverColors.primaryText
+      if !hourly, column.amount != nil || style == .dailyDollars {
+        let valueColor = column.amount == nil ? labelColor
+          : (isLatest ? QuotaPopoverColors.accentText : QuotaPopoverColors.primaryText)
+        let amountText = column.amount.map(valueText) ?? "—"
+        var labelY = barTop + 9
+        if let budgetY {
+          let textHeight = (amountText as NSString).size(withAttributes: [.font: font]).height
+          let clearance = (textHeight + Self.budgetLineWidth) / 2 + 2
+          if abs(labelY - budgetY) < clearance { labelY = budgetY + clearance }
+        }
         drawText(
-          valueText(value), font: font, color: valueColor,
-          alignedAt: NSPoint(x: x, y: barTop + 9)
+          amountText, font: font, color: valueColor, alignedAt: NSPoint(x: x, y: labelY)
         )
-      } else if style == .dailyDollars {
-        drawText("—", font: font, color: labelColor, alignedAt: NSPoint(x: x, y: plot.minY + 9))
       }
     }
   }
 
-  /// 在当天的列上按美元刻度画一条浅色短线，即使用量为零也保留预算标记。
+  /// 按美元刻度绘制预算短线，超出为红、未超为绿、用量未知为灰。返回纵坐标供金额标签避让。
   /// - Parameters:
   ///   - budget: 当天的固定预算，零预算与图表基线对齐。
+  ///   - used: 包含加量包的总用量，空值表示尚不能判断是否超出。
   ///   - plot: 图表的绘图区，预算和柱高复用相同纵轴。
   ///   - centerX: 当前列的水平中心。
-  ///   - barWidth: 当前柱子的标准宽度，用于限定短线长度。
-  ///   - barTop: 实际柱顶坐标，用于给叠在柱子内的短线选更浅的颜色。
+  ///   - width: 短线的总长度，略宽于柱子但不进入相邻列。
   private func drawBudget(
-    _ budget: AgentPlanDailyBudget, in plot: NSRect, centerX: CGFloat, barWidth: CGFloat, barTop: CGFloat
-  ) {
-    let y = (plot.minY + plot.height * CGFloat(budget.amount / axisMaximum)).rounded() + 0.5
-    let halfWidth = barWidth / 2
+    _ budget: AgentPlanDailyBudget, used: Double?, in plot: NSRect, centerX: CGFloat, width: CGFloat
+  ) -> CGFloat {
+    let y = (plot.minY + plot.height * CGFloat(budget.amount / axisMaximum)).rounded()
+    let halfWidth = width / 2
     let path = NSBezierPath()
     path.move(to: NSPoint(x: centerX - halfWidth, y: y))
     path.line(to: NSPoint(x: centerX + halfWidth, y: y))
-    let color = y < barTop ? NSColor.white.withAlphaComponent(0.7)
-      : QuotaPopoverColors.secondaryText.withAlphaComponent(0.48)
+    let color = used.map { value in
+      value - budget.amount >= Self.budgetEqualityTolerance
+        ? QuotaPopoverColors.overBudget : QuotaPopoverColors.withinBudget
+    } ?? QuotaPopoverColors.secondaryText.withAlphaComponent(0.48)
     color.setStroke()
-    path.lineWidth = 1
+    path.lineWidth = Self.budgetLineWidth
     path.stroke()
+    return y
   }
 
   /// 将 value 转为短刻度，大额用量在悬停时仍可查看完整小数。
@@ -410,7 +426,7 @@ final class QuotaUsageChartView: NSView {
         ? (budget.isBackfilled ? "当日预算（估算）" : "当日预算") : "周末未分配预算"
       let comparison = column.amount.map { value in
         let difference = value - budget.amount
-        if abs(difference) < 0.000000001 { return "，与预算持平" }
+        if abs(difference) < Self.budgetEqualityTolerance { return "，与预算持平" }
         return "，\(difference > 0 ? "超出" : "低于")预算 \(money(abs(difference))) USD"
       } ?? ""
       return "\(dateText)，\(usage)，\(title) \(money(budget.amount)) USD\(comparison)"

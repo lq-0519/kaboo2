@@ -26,6 +26,12 @@ enum QuotaPopoverColors {
   /// 每根历史柱统一使用蓝灰实色，并按系统外观选择清晰可见的明度。
   static let historyBar = adaptive(light: 0x4c647e, dark: 0x7892af)
 
+  /// 总用量超过日预算时使用红色，深色外观下提高亮度以便在紫色柱上辨认。
+  static let overBudget = adaptive(light: 0xc72538, dark: 0xff817f)
+
+  /// 总用量未超过日预算时使用绿色，在浅色和深色图表背景下分别保持对比度。
+  static let withinBudget = adaptive(light: 0x187346, dark: 0x62d892)
+
   /// 由 AppKit 按视图当前外观解析 sRGB 色值和各自的不透明度，默认生成实色。
   private static func adaptive(
     light: UInt32, dark: UInt32, lightAlpha: CGFloat = 1, darkAlpha: CGFloat = 1
