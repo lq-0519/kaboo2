@@ -345,7 +345,7 @@ final class QuotaUsageChartView: NSView {
         barTop = bar.maxY
       }
       if style == .dailyDollars, let budget = column.dailyBudget {
-        drawBudget(budget, used: column.amount, in: plot, centerX: x, width: barWidth * 0.8)
+        drawBudget(budget, used: column.amount, in: plot, centerX: x, width: barWidth * 0.9)
       }
       if !hourly, column.amount != nil || style == .dailyDollars {
         let valueColor = column.amount == nil ? labelColor
@@ -376,9 +376,9 @@ final class QuotaUsageChartView: NSView {
     let color = used.map { value in
       value - budget.amount >= Self.budgetEqualityTolerance
         ? QuotaPopoverColors.overBudget : QuotaPopoverColors.withinBudget
-    } ?? QuotaPopoverColors.secondaryText.withAlphaComponent(0.38)
+    } ?? QuotaPopoverColors.secondaryText.withAlphaComponent(0.44)
     color.setStroke()
-    path.lineWidth = 1
+    path.lineWidth = 1.25
     path.stroke()
   }
 
