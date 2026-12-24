@@ -27,10 +27,10 @@ enum QuotaPopoverColors {
   static let historyBar = adaptive(light: 0x4c647e, dark: 0x7892af)
 
   /// 总用量超过日预算时的红色数字，在浅色和深色背景下均可辨认。
-  static let overBudget = adaptive(light: 0xc72538, dark: 0xff817f)
+  static let overBudget = adaptive(light: 0xc72538, dark: 0xff817f, lightAlpha: 0.82, darkAlpha: 0.78)
 
   /// 总用量未超过日预算时的绿色数字，沿用预算状态的配色。
-  static let withinBudget = adaptive(light: 0x187346, dark: 0x62d892)
+  static let withinBudget = adaptive(light: 0x187346, dark: 0x62d892, lightAlpha: 0.82, darkAlpha: 0.78)
 
   /// 由 AppKit 按视图当前外观解析 sRGB 色值和各自的不透明度，默认生成实色。
   private static func adaptive(
