@@ -71,6 +71,9 @@ struct AgentPlanTrend {
     return calendar
   }()
 
+  /// 上游日趋势单次查询最多允许的自然日数，超出时由服务层分批拉取并合并。
+  static let maximumDailyQueryDays = 31
+
   /// 最近 N 个自然日，由早到晚排列。
   var days: [UsageColumn]
   /// 统计区间是否仍有尚未结算的用量。
@@ -227,29 +230,45 @@ final class AgentPlanService {
     let dates = (-(count - 1)...0).compactMap {
       calendar.date(byAdding: .day, value: $0, to: today)
     }
-    guard let first = dates.first else { throw CodexQuotaError.invalidResponse }
-    let data = try queryUsage(seat: seat, from: first, through: today, interval: "day")
-    guard let total = number(data["total_amount"]), let items = data["items"] as? [[String: Any]]
-    else { throw CodexQuotaError.invalidResponse }
+    guard !dates.isEmpty else { throw CodexQuotaError.invalidResponse }
     var values: [Date: UsageColumn] = [:]
-    for item in items {
-      guard let time = number(item["time"]), let amount = number(item["total_amount"]) else {
-        throw CodexQuotaError.invalidResponse
+    var consistent = true
+    var partial = false
+    var index = 0
+    while index < dates.count {
+      let endIndex = min(index + AgentPlanTrend.maximumDailyQueryDays, dates.count)
+      let chunkStart = dates[index]
+      let chunkEnd = dates[endIndex - 1]
+      let data = try queryUsage(seat: seat, from: chunkStart, through: chunkEnd, interval: "day")
+      guard let total = number(data["total_amount"]),
+        let items = data["items"] as? [[String: Any]]
+      else { throw CodexQuotaError.invalidResponse }
+      var chunkSum = 0.0
+      for item in items {
+        guard let time = number(item["time"]), let amount = number(item["total_amount"]) else {
+          throw CodexQuotaError.invalidResponse
+        }
+        let date = calendar.startOfDay(for: Date(timeIntervalSince1970: time / 1000))
+        guard date >= chunkStart, date <= chunkEnd, values[date] == nil else {
+          throw CodexQuotaError.invalidResponse
+        }
+        let booster = number(item["booster_package_amount"])
+        let base = number(item["within_plan_amount"]) ?? booster.flatMap {
+          $0 <= amount + 0.00001 ? max(0, amount - $0) : nil
+        }
+        values[date] = UsageColumn(
+          date: date, amount: amount, booster: booster ?? 0,
+          baseAmount: base.flatMap { $0 <= amount + 0.00001 ? min($0, amount) : nil })
+        chunkSum += amount
       }
-      let date = calendar.startOfDay(for: Date(timeIntervalSince1970: time / 1000))
-      guard dates.contains(date), values[date] == nil else { throw CodexQuotaError.invalidResponse }
-      let booster = number(item["booster_package_amount"])
-      let base = number(item["within_plan_amount"]) ?? booster.flatMap {
-        $0 <= amount + 0.00001 ? max(0, amount - $0) : nil
+      let chunkTotal = number(data["trend_total_amount"]) ?? total
+      if abs(chunkSum - chunkTotal) >= 0.00001 {
+        consistent = false
       }
-      values[date] = UsageColumn(
-        date: date, amount: amount, booster: booster ?? 0,
-        baseAmount: base.flatMap { $0 <= amount + 0.00001 ? min($0, amount) : nil })
+      if data["partial"] as? Bool == true { partial = true }
+      index = endIndex
     }
-    let sum = values.values.reduce(0.0) { $0 + ($1.amount ?? 0) }
-    let trendTotal = number(data["trend_total_amount"]) ?? total
-    let consistent = abs(sum - trendTotal) < 0.00001
-    let partial = data["partial"] as? Bool == true || !consistent
+    if !consistent { partial = true }
     let days = dates.map { date in
       let emptyAmount: Double? = consistent && (!partial || date < today) ? 0 : nil
       return values[date] ?? UsageColumn(date: date, amount: emptyAmount, baseAmount: emptyAmount)

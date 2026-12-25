@@ -121,6 +121,8 @@ final class QuotaUsageChartView: NSView {
   private var dollars: Bool { style != .dailyPercent }
   /// 小时图按两位小时标注每列，保留纵轴刻度，单列金额只在悬停时展示。
   private var hourly: Bool { style == .hourlyDollars }
+  /// 小时图和公司日图都用实时悬停读数展示单列金额。
+  private var showsHoverReadout: Bool { hourly || style == .dailyDollars }
   /// 公历的星期编号从周日为 1 开始，按编号查表生成两个字的横轴标签。
   private static let weekdayLabels = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"]
 
@@ -147,14 +149,14 @@ final class QuotaUsageChartView: NSView {
   /// 与每一列对应的用量和时段，由旧到新排列。
   private var usage: [UsageColumn] = []
 
-  /// 小时悬停读数变化时通知标题栏，传入空值表示恢复默认说明。
-  var onHourHoverChange: ((String?) -> Void)?
+  /// 悬停读数变化时通知标题区，传入空值表示恢复默认说明。
+  var onHoverChange: ((String?) -> Void)?
 
   /// 记录指针所在的列，跨列时才重绘高亮并更新标题栏。
   private var hoveredIndex: Int? {
     didSet {
       guard hoveredIndex != oldValue else { return }
-      publishHourHover()
+      publishHover()
       needsDisplay = true
     }
   }
@@ -192,7 +194,7 @@ final class QuotaUsageChartView: NSView {
     ])
     configureColumns(
       count: style == .hourlyDollars ? AgentPlanHourlyUsage.defaultHourCount : 7)
-    if hourly {
+    if showsHoverReadout {
       addTrackingArea(NSTrackingArea(
         rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
         owner: self, userInfo: nil
@@ -229,7 +231,7 @@ final class QuotaUsageChartView: NSView {
   ///   - values: 按时段从早到晚排列的用量，空金额的时段保留位置。
   ///   - columnCount: 当前窗口需要的时段列数，为空时沿用现有列数。
   func update(_ values: [UsageColumn], columnCount: Int? = nil) {
-    if hourly && (window?.isVisible != true || isHiddenOrHasHiddenAncestor) {
+    if showsHoverReadout && (window?.isVisible != true || isHiddenOrHasHiddenAncestor) {
       hoveredIndex = nil
     }
     let columnsChanged = columnCount.map { max(1, $0) != columns.count } ?? false
@@ -252,21 +254,21 @@ final class QuotaUsageChartView: NSView {
       column.setAccessibilityElement(description != nil)
       column.setAccessibilityLabel(description)
     }
-    if hourly { publishHourHover() }
+    if showsHoverReadout { publishHover() }
     needsDisplay = true
   }
 
   /// 指针进入小时图时，无需等待系统提示即可选中所在列。
   /// - Parameter event: 跟踪区域发出的进入事件，包含窗口内的指针位置。
   override func mouseEntered(with event: NSEvent) {
-    trackHour(at: event.locationInWindow)
+    trackColumn(at: event.locationInWindow)
   }
 
-  /// 指针在小时图内移动时，及时切换高亮和金额。
+  /// 指针在小时图或公司日图内移动时，及时切换高亮和金额。
   /// - Parameter event: 本次移动事件，包含窗口内的指针位置。
   override func mouseMoved(with event: NSEvent) {
-    guard hourly else { return super.mouseMoved(with: event) }
-    trackHour(at: event.locationInWindow)
+    guard showsHoverReadout else { return super.mouseMoved(with: event) }
+    trackColumn(at: event.locationInWindow)
   }
 
   /// 指针离开图表时，移除高亮并恢复不显示金额的状态。
@@ -277,10 +279,10 @@ final class QuotaUsageChartView: NSView {
 
   /// 将窗口坐标换算为柱位，零用量和暂无用量的列也可以悬停。
   /// - Parameter point: 窗口坐标系下的鼠标位置。
-  private func trackHour(at point: NSPoint) {
+  private func trackColumn(at point: NSPoint) {
     let location = convert(point, from: nil)
     let plot = plotRect
-    guard hourly, plot.width > 0, visibleRect.contains(location),
+    guard showsHoverReadout, plot.width > 0, visibleRect.contains(location),
       location.x >= plot.minX, location.x < plot.maxX
     else {
       hoveredIndex = nil
@@ -292,18 +294,32 @@ final class QuotaUsageChartView: NSView {
     hoveredIndex = usage.indices.contains(usageIndex) ? usageIndex : nil
   }
 
-  /// 根据当前柱位生成小时和 USD 金额，跨天时补上日期，未返回用量时显示 0 USD。
-  private func publishHourHover() {
+  /// 根据当前柱位生成小时或日期的 USD 读数，小时图跨天时补上日期，日图附带预算差额。
+  private func publishHover() {
     guard let hoveredIndex, usage.indices.contains(hoveredIndex) else {
-      onHourHoverChange?(nil)
+      onHoverChange?(nil)
       return
     }
     let column = usage[hoveredIndex]
+    if !hourly {
+      let date = monthDayLabel(for: column.date)
+      let usage = column.amount.map { "\(AgentPlanBalance.dollars($0)) USD" } ?? "暂无数据"
+      var parts = [date, usage]
+      if let difference = column.budgetDifference {
+        if abs(difference) < 0.000000001 {
+          parts.append("与预算持平")
+        } else {
+          parts.append("\(difference < 0 ? "超出" : "低于")预算 \(AgentPlanBalance.dollars(abs(difference))) USD")
+        }
+      }
+      onHoverChange?(parts.joined(separator: " · "))
+      return
+    }
     let amount = column.amount ?? 0
     let displayAmount = amount == 0 ? "0" : AgentPlanBalance.dollars(amount)
     let hour = hourLabel(for: column.date)
     let time = columns.count > 24 ? "\(monthDayLabel(for: column.date)) \(hour)时" : "\(hour)时"
-    onHourHoverChange?("\(time) · \(displayAmount) USD")
+    onHoverChange?("\(time) · \(displayAmount) USD")
   }
 
   /// 系统切换外观时刷新自绘内容，让网格、柱和文字使用新外观下的语义颜色。
@@ -359,7 +375,7 @@ final class QuotaUsageChartView: NSView {
         drawText(label, font: font, color: labelColor, alignedAt: NSPoint(x: x, y: 7))
       }
 
-      let barWidth = min(22, max(1, width * 0.59))
+      let barWidth = min(22, max(1.2, width * 0.62))
       var barTop = plot.minY
       if let value = column.amount, value > 0 {
         // 正用量至少画 2 点以便看清；超过纵轴上限时柱高封顶，文字仍显示实际值。
@@ -381,7 +397,7 @@ final class QuotaUsageChartView: NSView {
         }
         barTop = bar.maxY
       }
-      let showsColumnText = !hourly && (columns.count <= 7 || showsAxisLabel)
+      let showsColumnText = !hourly && columns.count <= 7
       if showsColumnText, column.amount != nil || style == .dailyDollars {
         let valueColor = column.amount == nil ? labelColor
           : (isLatest ? QuotaPopoverColors.accentText : QuotaPopoverColors.primaryText)

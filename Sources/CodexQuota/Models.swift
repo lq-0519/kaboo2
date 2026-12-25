@@ -164,6 +164,9 @@ enum AgentPlanDailyRange: Int, CaseIterable {
   /// 最近 30 个自然日。
   case month = 30
 
+  /// 最近 90 个自然日。
+  case quarter = 90
+
   /// 当前选项对应的自然日数量。
   var days: Int { rawValue }
 

@@ -18,6 +18,8 @@ final class AgentPlanView: NSStackView {
     trackingMode: .selectOne, target: nil, action: nil)
   /// 默认只标注时区和单位，悬停时替换为对应小时及其金额。
   private let hourlyDetail = NSTextField(labelWithString: "暂无用量数据")
+  /// 左上角显示日图时区和单位，悬停时替换为对应日期、金额和预算差额。
+  private let dailyDetail = NSTextField(labelWithString: "暂无用量数据")
   /// 在日图上方显示当前基础余额折算的工作日日均金额和剩余工作日。
   private let budget = NSTextField(labelWithString: "")
   /// 日用量按北京时间自然日分桶，柱顶依次展示用量和预算差额。
@@ -57,7 +59,7 @@ final class AgentPlanView: NSStackView {
     }
     title.font = .systemFont(ofSize: 14, weight: .semibold)
     today.textColor = QuotaPopoverColors.accentText
-    for label in [hourlyDetail, budget, used, booster, status] {
+    for label in [hourlyDetail, dailyDetail, budget, used, booster, status] {
       label.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
       label.textColor = QuotaPopoverColors.secondaryText
     }
@@ -74,10 +76,15 @@ final class AgentPlanView: NSStackView {
     budget.toolTip = "建议从北京时间明天起算，只看基础额度：当天没超就先留出当天预算，超出后按当前基础余额平分。"
       + "柱顶差额以 USD 计，按含加量包的总用量比较：绿色 + 表示尚余，红色 − 表示超出。"
     hourlyDetail.alignment = .right
-    hourlyChart.onHourHoverChange = { [weak self] detail in
+    hourlyChart.onHoverChange = { [weak self] detail in
       guard let self else { return }
       hourlyDetail.stringValue = detail ?? (hourlyChart.isHidden ? "暂无用量数据" : "北京时间 · USD")
       hourlyDetail.textColor = detail == nil ? QuotaPopoverColors.secondaryText : QuotaPopoverColors.accentText
+    }
+    chart.onHoverChange = { [weak self] detail in
+      guard let self else { return }
+      dailyDetail.stringValue = detail ?? (chart.isHidden ? "暂无用量数据" : "北京时间 · USD")
+      dailyDetail.textColor = detail == nil ? QuotaPopoverColors.secondaryText : QuotaPopoverColors.accentText
     }
     let header = NSStackView(views: [title, NSView(), today])
     let hourlyHeader = NSStackView(views: [hourlyTitle, NSView(), hourlyRangeControl])
@@ -86,8 +93,8 @@ final class AgentPlanView: NSStackView {
     for row in [header, amount] { row.alignment = .firstBaseline }
     for row in [hourlyHeader, dailyHeader] { row.alignment = .centerY }
     for item: NSView in [
-      header, hourlyHeader, hourlyDetail, hourlyChart, dailyHeader, budget, chart, amount, progress, used, booster,
-      status, localDetails,
+      header, hourlyHeader, hourlyDetail, hourlyChart, dailyHeader, dailyDetail, budget, chart, amount, progress,
+      used, booster, status, localDetails,
     ] {
       addArrangedSubview(item)
       item.widthAnchor.constraint(equalTo: widthAnchor).isActive = true
@@ -95,7 +102,8 @@ final class AgentPlanView: NSStackView {
     setCustomSpacing(2, after: hourlyHeader)
     setCustomSpacing(4, after: hourlyDetail)
     setCustomSpacing(12, after: hourlyChart)
-    setCustomSpacing(3, after: dailyHeader)
+    setCustomSpacing(2, after: dailyHeader)
+    setCustomSpacing(3, after: dailyDetail)
     setCustomSpacing(0, after: budget)
     setCustomSpacing(12, after: chart)
     setCustomSpacing(10, after: status)

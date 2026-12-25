@@ -124,7 +124,7 @@ final class AgentPlanBudgetHistory {
     }
     if saved.count != originalCount {
       records[key] = saved
-      let cutoff = AgentPlanTrend.calendar.date(byAdding: .day, value: -35, to: now) ?? now
+      let cutoff = AgentPlanTrend.calendar.date(byAdding: .day, value: -95, to: now) ?? now
       records = records.mapValues { $0.filter { $0.key >= cutoff } }.filter { !$0.value.isEmpty }
       if let data = try? JSONEncoder().encode(records) {
         UserDefaults.standard.set(data, forKey: Self.storageKey)
