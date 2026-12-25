@@ -99,9 +99,9 @@ final class AgentPlanBudgetHistory {
     return (try? JSONDecoder().decode([String: [Date: AgentPlanDailyBudget]].self, from: data)) ?? [:]
   }()
 
-  /// 为七天趋势附加预算：周末标零，已有预算优先，可信的同周期新估算只保存一次。
+  /// 为日用量趋势附加预算：周末标零，已有预算优先，可信的同周期新估算只保存一次。
   /// - Parameters:
-  ///   - trend: 本次成功取得的七天趋势，使用北京时间日桶。
+  ///   - trend: 本次成功取得的日用量趋势，使用北京时间日桶。
   ///   - seat: 已由上游校验的席位 ID，仅使用摘要区分不同席位的本机记录。
   ///   - balance: 同批成功获取的余额；查询失败时不使用旧余额补算。
   ///   - now: 本次处理时刻，用于检查查询是否跨日或重置，并标记历史补算。

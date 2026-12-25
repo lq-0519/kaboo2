@@ -58,10 +58,10 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate, NSToo
   private let planTodayUSDFontSize = NSPopUpButton()
   /// 独立刷新周期，单位为秒。
   private let planSeconds = NSTextField()
-  /// 弹窗小时用量图和本机统计共用的最近小时数。
-  private let planHourlyHours = NSTextField()
-  /// 与最近小时数输入框同步的步进控件。
-  private let planHourlyHoursStepper = NSStepper()
+  /// 弹窗小时用量图和本机统计共用的最近小时范围。
+  private let planHourlyRange = NSPopUpButton()
+  /// 弹窗日用量图和本机日统计共用的最近天数范围。
+  private let planDailyRange = NSPopUpButton()
   /// 选择要编辑的 Agent Plan 模型，不切换 Codex 当前会话的模型。
   private let planModels = NSPopUpButton(frame: .zero, pullsDown: false)
   /// 记录已渲染的模型列表，以便自动刷新时保留当前选择。
@@ -606,21 +606,20 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate, NSToo
     planTodayUSDFontSize.setAccessibilityLabel("Agent Plan 菜单栏今日已用 USD 字号")
     configureNumberField(planSeconds, minimum: 10, maximum: 86400, action: #selector(planIntervalChanged))
     planSeconds.setAccessibilityLabel("Agent Plan 刷新秒数")
-    configureNumberField(
-      planHourlyHours,
-      minimum: AgentPlanHourlyUsage.minimumHourCount,
-      maximum: AgentPlanHourlyUsage.maximumHourCount,
-      action: #selector(planHourlyHoursCommitted)
-    )
-    configureStepper(
-      planHourlyHoursStepper,
-      minimum: Double(AgentPlanHourlyUsage.minimumHourCount),
-      maximum: Double(AgentPlanHourlyUsage.maximumHourCount),
-      increment: 1,
-      action: #selector(planHourlyHoursStepperChanged)
-    )
-    planHourlyHours.setAccessibilityLabel("最近小时数")
-    planHourlyHoursStepper.setAccessibilityLabel("最近小时数")
+    for range in AgentPlanHourlyRange.allCases {
+      planHourlyRange.addItem(withTitle: range.optionTitle)
+      planHourlyRange.lastItem?.representedObject = range.hours
+    }
+    planHourlyRange.target = self
+    planHourlyRange.action = #selector(planHourlyRangeChanged)
+    planHourlyRange.setAccessibilityLabel("最近小时数")
+    for range in AgentPlanDailyRange.allCases {
+      planDailyRange.addItem(withTitle: range.optionTitle)
+      planDailyRange.lastItem?.representedObject = range.days
+    }
+    planDailyRange.target = self
+    planDailyRange.action = #selector(planDailyRangeChanged)
+    planDailyRange.setAccessibilityLabel("最近天数")
     planModels.target = self
     planModels.action = #selector(planModelChanged)
     planModels.setAccessibilityLabel("要配置上下文窗口的 Agent Plan 模型")
@@ -647,14 +646,8 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate, NSToo
       [settingLabel("显示顺序"), trailingControls([planOrder])],
       [settingLabel("余额 / 百分比字号"), trailingControls([planFontSize])],
       [settingLabel("今日已用 USD 字号"), trailingControls([planTodayUSDFontSize])],
-      [
-        settingLabel("最近小时数"),
-        numericControls(
-          field: planHourlyHours,
-          stepper: planHourlyHoursStepper,
-          unit: "小时"
-        ),
-      ],
+      [settingLabel("最近小时数"), trailingControls([planHourlyRange])],
+      [settingLabel("最近天数"), trailingControls([planDailyRange])],
       [settingLabel("额度刷新"), trailingControls([planSeconds, settingLabel("秒")])],
     ])
     let windowGrid = settingsGrid(rows: [
@@ -727,7 +720,6 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate, NSToo
       errorLabel.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -48),
       planWindow.widthAnchor.constraint(equalToConstant: 112),
       planSeconds.widthAnchor.constraint(equalToConstant: 76),
-      planHourlyHours.widthAnchor.constraint(equalToConstant: 76),
       quotaIntervalField.widthAnchor.constraint(equalToConstant: 76),
       creditsIntervalField.widthAnchor.constraint(equalToConstant: 76),
       firstCreditReminderField.widthAnchor.constraint(equalToConstant: 54),
@@ -838,8 +830,6 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate, NSToo
     }
     if field === planSeconds {
       planIntervalChanged()
-    } else if field === planHourlyHours {
-      planHourlyHoursCommitted()
     } else if field === quotaIntervalField {
       commitQuotaInterval()
     } else if field === creditsIntervalField {
@@ -976,17 +966,16 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate, NSToo
     planSeconds.integerValue = store.planInterval
   }
 
-  /// 保存最近小时数并回显限制范围后的实际值，同时触发公司小时用量和本机统计更新。
-  @objc private func planHourlyHoursCommitted() {
-    store.planHourlyHours = planHourlyHours.integerValue
-    planHourlyHours.integerValue = store.planHourlyHours
-    planHourlyHoursStepper.integerValue = store.planHourlyHours
+  /// 保存下拉菜单选中的最近小时范围，并触发对应图表和本机统计刷新。
+  @objc private func planHourlyRangeChanged() {
+    guard let hours = planHourlyRange.selectedItem?.representedObject as? Int else { return }
+    store.planHourlyRange = AgentPlanHourlyRange.closest(hours: hours)
   }
 
-  /// 将步进控件的值写入输入框后立即保存最近小时数。
-  @objc private func planHourlyHoursStepperChanged() {
-    planHourlyHours.integerValue = planHourlyHoursStepper.integerValue
-    planHourlyHoursCommitted()
+  /// 保存下拉菜单选中的最近天数范围，并触发对应图表和本机统计刷新。
+  @objc private func planDailyRangeChanged() {
+    guard let days = planDailyRange.selectedItem?.representedObject as? Int else { return }
+    store.planDailyRange = AgentPlanDailyRange.closest(days: days)
   }
 
   /// 切换编辑对象并回显该模型的设置，不改变 Codex 当前使用的模型。
@@ -1052,9 +1041,15 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate, NSToo
       popup.selectItem(at: sizeIndex ?? 0)
     }
     if planSeconds.currentEditor() == nil { planSeconds.integerValue = store.planInterval }
-    if planHourlyHours.currentEditor() == nil {
-      planHourlyHours.integerValue = store.planHourlyHours
-      planHourlyHoursStepper.integerValue = store.planHourlyHours
+    for (popup, value) in [
+      (planHourlyRange, store.planHourlyRange.hours),
+      (planDailyRange, store.planDailyRange.days),
+    ] {
+      if let item = popup.itemArray.first(where: {
+        ($0.representedObject as? Int) == value
+      }) {
+        popup.select(item)
+      }
     }
     renderPlanStatus()
     renderGreeting()

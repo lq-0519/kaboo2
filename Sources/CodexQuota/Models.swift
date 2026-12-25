@@ -99,6 +99,81 @@ enum AgentPlanMenuBarUnit: String, CaseIterable {
   }
 }
 
+/// 弹窗小时用量图可选的最近时间范围，同时用于设置项和弹出菜单。
+enum AgentPlanHourlyRange: Int, CaseIterable {
+  /// 最近 10 个小时，适合观察当天短时波动。
+  case tenHours = 10
+
+  /// 最近 24 个小时，覆盖完整的一天。
+  case day = 24
+
+  /// 最近 7 天，仍按小时展示每个整点的用量。
+  case week = 168
+
+  /// 当前选项对应的整点数量。
+  var hours: Int { rawValue }
+
+  /// 设置控件中的选项名称。
+  var optionTitle: String {
+    switch self {
+    case .tenHours: return "最近 10 小时"
+    case .day: return "最近 24 小时"
+    case .week: return "最近 7 天"
+    }
+  }
+
+  /// 弹窗图表标题中使用的名称。
+  var chartTitle: String {
+    switch self {
+    case .tenHours: return "近 10 小时用量"
+    case .day: return "近 24 小时用量"
+    case .week: return "近 7 天小时用量"
+    }
+  }
+
+  /// 本机统计分段控件中的短名称。
+  var segmentTitle: String {
+    switch self {
+    case .tenHours: return "近 10 小时"
+    case .day: return "近 24 小时"
+    case .week: return "近 7 天"
+    }
+  }
+
+  /// 将历史上保存的任意小时数映射到最接近的预设选项。
+  /// - Parameter hours: 之前设置或偏好文件中保存的小时数。
+  static func closest(hours: Int) -> Self {
+    allCases.min { abs($0.hours - hours) < abs($1.hours - hours) } ?? .tenHours
+  }
+}
+
+/// 弹窗日用量图可选的最近天数范围，同时用于设置项和弹出菜单。
+enum AgentPlanDailyRange: Int, CaseIterable {
+  /// 最近 7 个自然日。
+  case week = 7
+
+  /// 最近 30 个自然日。
+  case month = 30
+
+  /// 当前选项对应的自然日数量。
+  var days: Int { rawValue }
+
+  /// 设置控件和弹出菜单中的选项名称。
+  var optionTitle: String { "最近 \(rawValue) 天" }
+
+  /// 弹窗图表标题中使用的名称。
+  var chartTitle: String { "近 \(rawValue) 天用量" }
+
+  /// 本机统计分段控件中的短名称。
+  var segmentTitle: String { "近 \(rawValue) 天" }
+
+  /// 将历史上保存的任意天数映射到最接近的预设选项。
+  /// - Parameter days: 之前设置或偏好文件中保存的天数。
+  static func closest(days: Int) -> Self {
+    allCases.min { abs($0.days - days) < abs($1.days - days) } ?? .week
+  }
+}
+
 /// Selects the meaning of the secondary menu-bar row for both quota windows.
 /// Raw values are persisted so the user's choice survives app restarts and future label changes.
 enum MenuBarTimeDisplayMode: String, CaseIterable {

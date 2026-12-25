@@ -205,9 +205,10 @@ final class QuotaUsageChartView: NSView {
     fatalError("init(coder:) is not supported")
   }
 
-  /// 按 count 重建等宽的列热区，供日图固定七列和小时图切换窗口大小使用。
+  /// 按 count 重建等宽的列热区，供日图和小图切换窗口大小使用。
   /// - Parameter count: 当前图表需要展示的时段列数。
   private func configureColumns(count: Int) {
+    let count = max(1, count)
     guard count != columns.count else { return }
     for column in columns {
       columnsLayout.removeArrangedSubview(column)
@@ -226,14 +227,14 @@ final class QuotaUsageChartView: NSView {
   /// 取当前图表能容纳的最近时段，重新计算纵轴上限并更新各列的悬停和辅助功能说明。
   /// - Parameters:
   ///   - values: 按时段从早到晚排列的用量，空金额的时段保留位置。
-  ///   - hourCount: 小时图使用的窗口大小，日图忽略此参数。
-  func update(_ values: [UsageColumn], hourCount: Int? = nil) {
+  ///   - columnCount: 当前窗口需要的时段列数，为空时沿用现有列数。
+  func update(_ values: [UsageColumn], columnCount: Int? = nil) {
     if hourly && (window?.isVisible != true || isHiddenOrHasHiddenAncestor) {
       hoveredIndex = nil
     }
-    let columnsChanged = hourly && hourCount.map { $0 != columns.count } ?? false
-    if columnsChanged, let hourCount {
-      configureColumns(count: hourCount)
+    let columnsChanged = columnCount.map { max(1, $0) != columns.count } ?? false
+    if columnsChanged, let columnCount {
+      configureColumns(count: columnCount)
       hoveredIndex = nil
     }
     let visible = Array(values.suffix(columns.count))
@@ -242,9 +243,12 @@ final class QuotaUsageChartView: NSView {
     let maximum = usage.compactMap(\.amount).max() ?? 0
     axisMaximum = dollars ? max(0.04, ceil(maximum * 25) / 25) : min(100, maximum + 5)
 
+    let slotOffset = max(0, columns.count - usage.count)
     for (index, column) in columns.enumerated() {
-      let description = usage.indices.contains(index) ? columnDescription(usage[index]) : nil
-      if !hourly { column.toolTip = description }
+      let usageIndex = index - slotOffset
+      let description = usage.indices.contains(usageIndex)
+        ? columnDescription(usage[usageIndex]) : nil
+      column.toolTip = description
       column.setAccessibilityElement(description != nil)
       column.setAccessibilityLabel(description)
     }
@@ -283,18 +287,23 @@ final class QuotaUsageChartView: NSView {
       return
     }
     let index = Int((location.x - plot.minX) / plot.width * CGFloat(columns.count))
-    hoveredIndex = usage.indices.contains(index) ? index : nil
+    let slotOffset = max(0, columns.count - usage.count)
+    let usageIndex = index - slotOffset
+    hoveredIndex = usage.indices.contains(usageIndex) ? usageIndex : nil
   }
 
-  /// 根据当前柱位生成 USD 金额，小时由横轴标注，未返回用量时显示 0 USD。
+  /// 根据当前柱位生成小时和 USD 金额，跨天时补上日期，未返回用量时显示 0 USD。
   private func publishHourHover() {
     guard let hoveredIndex, usage.indices.contains(hoveredIndex) else {
       onHourHoverChange?(nil)
       return
     }
-    let amount = usage[hoveredIndex].amount ?? 0
+    let column = usage[hoveredIndex]
+    let amount = column.amount ?? 0
     let displayAmount = amount == 0 ? "0" : AgentPlanBalance.dollars(amount)
-    onHourHoverChange?("\(displayAmount) USD")
+    let hour = hourLabel(for: column.date)
+    let time = columns.count > 24 ? "\(monthDayLabel(for: column.date)) \(hour)时" : "\(hour)时"
+    onHourHoverChange?("\(time) · \(displayAmount) USD")
   }
 
   /// 系统切换外观时刷新自绘内容，让网格、柱和文字使用新外观下的语义颜色。
@@ -309,12 +318,14 @@ final class QuotaUsageChartView: NSView {
     super.draw(dirtyRect)
     let plot = plotRect
     guard plot.width > 0, plot.height > 0 else { return }
-    let width = plot.width / CGFloat(columns.count)
+    let width = plot.width / CGFloat(max(1, columns.count))
+    let slotOffset = max(0, columns.count - usage.count)
     if let hoveredIndex {
+      let slot = slotOffset + hoveredIndex
       let band = NSRect(
-        x: plot.minX + width * CGFloat(hoveredIndex), y: 0, width: width, height: plot.maxY + 4)
+        x: plot.minX + width * CGFloat(slot), y: 0, width: width, height: plot.maxY + 4)
       QuotaPopoverColors.accentText.withAlphaComponent(0.10).setFill()
-      NSBezierPath(roundedRect: band, xRadius: 4, yRadius: 4).fill()
+      NSBezierPath(roundedRect: band, xRadius: min(4, width / 2), yRadius: min(4, width / 2)).fill()
     }
 
     let axisFont = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)
@@ -333,19 +344,22 @@ final class QuotaUsageChartView: NSView {
       )
     }
 
-    let calendar = self.calendar
+    let labelStep = axisLabelStep(plotWidth: plot.width, count: columns.count)
     for (index, column) in usage.enumerated() {
+      let slot = slotOffset + index
       let isLatest = index == usage.count - 1
       let emphasized = isLatest || hoveredIndex == index
-      let x = plot.minX + width * (CGFloat(index) + 0.5)
+      let x = plot.minX + width * (CGFloat(slot) + 0.5)
       let font = NSFont.monospacedDigitSystemFont(
         ofSize: hourly ? 10 : 11, weight: emphasized ? .semibold : .medium)
       let labelColor = emphasized ? QuotaPopoverColors.accentText : QuotaPopoverColors.secondaryText
-      let label = hourly ? hourLabel(for: column.date)
-        : Self.weekdayLabels[calendar.component(.weekday, from: column.date) - 1]
-      drawText(label, font: font, color: labelColor, alignedAt: NSPoint(x: x, y: 7))
+      let showsAxisLabel = (columns.count - 1 - slot) % labelStep == 0
+      if showsAxisLabel {
+        let label = axisLabel(for: column.date, columnCount: columns.count)
+        drawText(label, font: font, color: labelColor, alignedAt: NSPoint(x: x, y: 7))
+      }
 
-      let barWidth = min(22, width * 0.59)
+      let barWidth = min(22, max(1, width * 0.59))
       var barTop = plot.minY
       if let value = column.amount, value > 0 {
         // 正用量至少画 2 点以便看清；超过纵轴上限时柱高封顶，文字仍显示实际值。
@@ -367,7 +381,8 @@ final class QuotaUsageChartView: NSView {
         }
         barTop = bar.maxY
       }
-      if !hourly, column.amount != nil || style == .dailyDollars {
+      let showsColumnText = !hourly && (columns.count <= 7 || showsAxisLabel)
+      if showsColumnText, column.amount != nil || style == .dailyDollars {
         let valueColor = column.amount == nil ? labelColor
           : (isLatest ? QuotaPopoverColors.accentText : QuotaPopoverColors.primaryText)
         let valueY = barTop + 9
@@ -399,6 +414,37 @@ final class QuotaUsageChartView: NSView {
   /// - Parameter date: 对应某个小时柱的起始时间。
   private func hourLabel(for date: Date) -> String {
     String(format: "%02d", calendar.component(.hour, from: date))
+  }
+
+  /// 把日期格式化为紧凑的月/日，用于跨天图表和悬停读数。
+  /// - Parameter date: 对应某个时段起始时间。
+  private func monthDayLabel(for date: Date) -> String {
+    let parts = calendar.dateComponents([.month, .day], from: date)
+    return "\(parts.month ?? 0)/\(parts.day ?? 0)"
+  }
+
+  /// 决定横轴每隔多少列显示一个标签，始终对齐最后一列并避免文字重叠。
+  /// - Parameters:
+  ///   - plotWidth: 绘图区可用宽度。
+  ///   - count: 当前总列数。
+  private func axisLabelStep(plotWidth: CGFloat, count: Int) -> Int {
+    if hourly && count > 24 { return 24 }
+    if !hourly && count <= 7 { return 1 }
+    let minimumSpacing: CGFloat = hourly ? 16 : 34
+    let maxLabels = max(1, Int(plotWidth / minimumSpacing))
+    return max(1, Int(ceil(Double(count) / Double(maxLabels))))
+  }
+
+  /// 为当前列的时段生成横轴文字：短窗口显示小时或星期，长窗口显示月/日。
+  /// - Parameters:
+  ///   - date: 列的起始时间。
+  ///   - columnCount: 当前总列数。
+  private func axisLabel(for date: Date, columnCount: Int) -> String {
+    if hourly {
+      return columnCount > 24 ? monthDayLabel(for: date) : hourLabel(for: date)
+    }
+    if columnCount > 7 { return monthDayLabel(for: date) }
+    return Self.weekdayLabels[calendar.component(.weekday, from: date) - 1]
   }
 
   /// 生成悬停和 VoiceOver 共用的日期、用量和日预算说明，小时图同时标注整点。

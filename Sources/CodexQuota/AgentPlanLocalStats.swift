@@ -94,11 +94,11 @@ struct AgentPlanLocalTasks: Equatable {
   }
 }
 
-/// 同一次快照给出两个北京时间范围，切换区间不重新读取日志。
+/// 同一次快照给出两个北京时间范围，切换区间直接复用该快照。
 struct AgentPlanLocalSnapshot: Equatable {
-  /// 与小时图一致的当前小时及前 11 个小时。
+  /// 与小时图一致的当前小时及窗口内的其他整点。
   let hourly: AgentPlanLocalPeriod
-  /// 与天图一致的当前日期及前 6 个自然日。
+  /// 与天图一致的当前日期及窗口内的其他自然日。
   let daily: AgentPlanLocalPeriod
 }
 
@@ -164,6 +164,8 @@ final class AgentPlanLocalStatsService {
 
   /// 会话 ID 对应的已读取日志；保留到该会话不再处于候选范围。
   private var rollouts: [String: Rollout] = [:]
+  /// 上一次读取日志时使用的最早时间；窗口向前扩大时清空游标以重新读取历史。
+  private var currentSince: Date?
   /// 解析 Codex 带小数秒的日志时间，不受设备所在地影响。
   private let timestamp: ISO8601DateFormatter = {
     let formatter = ISO8601DateFormatter()
@@ -178,18 +180,25 @@ final class AgentPlanLocalStatsService {
   ///   - home: 当前 Codex 会话数据库和本机日志的目录。
   ///   - now: 刷新时刻，决定北京时间窗口以及本次快照的上限。
   ///   - hourCount: 本机最近时段统计包含的小时数。
+  ///   - dayCount: 本机最近天数统计包含的自然日数。
   func fetch(
-    home: URL, now: Date = Date(), hourCount: Int = AgentPlanHourlyUsage.defaultHourCount
+    home: URL, now: Date = Date(), hourCount: Int = AgentPlanHourlyUsage.defaultHourCount,
+    dayCount: Int = AgentPlanDailyRange.week.days
   ) throws -> AgentPlanLocalSnapshot {
     let calendar = AgentPlanTrend.calendar
-    let dayStart = calendar.date(byAdding: .day, value: -6, to: calendar.startOfDay(for: now)) ?? now
+    let count = max(1, dayCount)
+    let dayStart = calendar.date(
+      byAdding: .day, value: -(count - 1), to: calendar.startOfDay(for: now)) ?? now
     let hourStart = AgentPlanHourlyUsage.hourStarts(at: now, hourCount: hourCount).first ?? now
-    let sources = try CodexThreadStore.agentPlanSources(home: home, since: dayStart)
+    let sourceStart = min(dayStart, calendar.startOfDay(for: hourStart))
+    if let currentSince, sourceStart < currentSince { rollouts.removeAll() }
+    currentSince = sourceStart
+    let sources = try CodexThreadStore.agentPlanSources(home: home, since: sourceStart)
     let activeIDs = Set(sources.map(\.id))
     rollouts = rollouts.filter { activeIDs.contains($0.key) }
     var verified: [String: VerifiedTurn] = [:]
     for source in sources {
-      guard let rollout = try? read(source, since: dayStart), rollout.matches == true else { continue }
+      guard let rollout = try? read(source, since: sourceStart), rollout.matches == true else { continue }
       for turn in source.turns where turn.ordinal >= rollout.firstOrdinal {
         guard let event = rollout.turns[turn.id], event.offset == turn.offset else { continue }
         if let current = verified[turn.id], !current.derived || rollout.derived { continue }

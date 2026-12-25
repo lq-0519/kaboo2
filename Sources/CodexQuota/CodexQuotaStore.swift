@@ -116,30 +116,54 @@ final class CodexQuotaStore {
     }
   }
 
-  /// 弹窗小时用量图与本机近 N 小时统计共用的窗口大小，默认 12 小时，限制在 1～24 小时。
-  var planHourlyHours: Int {
+  /// 弹窗小时用量图与本机统计共用的时间范围，默认最近 10 小时。
+  var planHourlyRange: AgentPlanHourlyRange {
     get {
       let stored = UserDefaults.standard.object(forKey: Self.planHourlyHoursKey) as? Int
-      return Self.clampPlanHourlyHours(stored ?? AgentPlanHourlyUsage.defaultHourCount)
+      return AgentPlanHourlyRange.closest(hours: stored ?? AgentPlanHourlyRange.tenHours.hours)
     }
     set {
-      let clamped = Self.clampPlanHourlyHours(newValue)
-      let previous = planHourlyHours
-      UserDefaults.standard.set(clamped, forKey: Self.planHourlyHoursKey)
-      guard clamped != previous else { return }
-      planLocalSnapshot = nil
-      if planLoading {
-        planRefreshPending = true
-      } else {
-        refreshPlan()
-      }
-      if planLocalLoading {
-        planLocalRefreshPending = true
-      } else {
-        refreshPlanLocalStats()
-      }
-      onChange?()
+      let previous = planHourlyRange
+      UserDefaults.standard.set(newValue.hours, forKey: Self.planHourlyHoursKey)
+      guard newValue != previous else { return }
+      refreshForRangeChange()
     }
+  }
+
+  /// 当前小时窗口对应的整点数，供查询、图表和本机统计使用。
+  var planHourlyHours: Int { planHourlyRange.hours }
+
+  /// 弹窗日用量图与本机日统计共用的时间范围，默认最近 7 天。
+  var planDailyRange: AgentPlanDailyRange {
+    get {
+      let stored = UserDefaults.standard.object(forKey: Self.planDailyDaysKey) as? Int
+      return AgentPlanDailyRange.closest(days: stored ?? AgentPlanDailyRange.week.days)
+    }
+    set {
+      let previous = planDailyRange
+      UserDefaults.standard.set(newValue.days, forKey: Self.planDailyDaysKey)
+      guard newValue != previous else { return }
+      refreshForRangeChange()
+    }
+  }
+
+  /// 当前日窗口对应的自然日数。
+  var planDailyDays: Int { planDailyRange.days }
+
+  /// 范围变化后清空依赖旧窗口的本机快照，并按新窗口重新查询公司额度和本机统计。
+  private func refreshForRangeChange() {
+    planLocalSnapshot = nil
+    if planLoading {
+      planRefreshPending = true
+    } else {
+      refreshPlan()
+    }
+    if planLocalLoading {
+      planLocalRefreshPending = true
+    } else {
+      refreshPlanLocalStats()
+    }
+    onChange?()
   }
 
   /// 是否在弹窗展示个人额度、用量趋势和重置卡。未保存时默认开启，修改后只重绘界面。
@@ -165,6 +189,9 @@ final class CodexQuotaStore {
 
   /// 保存弹窗小时用量图和本机统计共用的最近小时数。
   private static let planHourlyHoursKey = "agentPlan.hourlyHours"
+
+  /// 保存弹窗日用量图和本机日统计共用的最近天数。
+  private static let planDailyDaysKey = "agentPlan.dailyDays"
 
   /// Persisted key for the low-frequency reset-credit refresh interval.
   private static let creditsRefreshIntervalKey = "creditsRefreshIntervalMinutes"
@@ -468,8 +495,9 @@ final class CodexQuotaStore {
     onChange?()
     let service = planService
     let hourCount = planHourlyHours
+    let dayCount = planDailyDays
     planQueue.async { [weak self] in
-      let result = service.fetch(hourCount: hourCount)
+      let result = service.fetch(hourCount: hourCount, dayCount: dayCount)
       DispatchQueue.main.async {
         guard let self, !self.isShuttingDown else { return }
         (self.planBalance, self.planTrend, self.planHourlyUsage, self.planError) = result
@@ -489,11 +517,14 @@ final class CodexQuotaStore {
     let home = provider.config?.home ?? CodexTransportSettings().homeURL
     let service = planLocalService
     let hourCount = planHourlyHours
+    let dayCount = planDailyDays
     planLocalLoading = true
     planLocalError = nil
     onChange?()
     planLocalQueue.async { [weak self] in
-      let result = Result { try service.fetch(home: home, hourCount: hourCount) }
+      let result = Result {
+        try service.fetch(home: home, hourCount: hourCount, dayCount: dayCount)
+      }
       DispatchQueue.main.async {
         guard let self, !self.isShuttingDown else { return }
         self.planLocalLoading = false
@@ -865,12 +896,6 @@ final class CodexQuotaStore {
   /// Clamps persisted or typed intervals to the resource-protection bounds.
   private static func clampInterval(_ value: Int) -> Int {
     min(maximumRefreshInterval, max(minimumRefreshInterval, value))
-  }
-
-  /// 将小时窗口限制在 1～24 个整点之间。
-  /// - Parameter hours: 用户输入或持久化的最近小时数。
-  private static func clampPlanHourlyHours(_ hours: Int) -> Int {
-    min(AgentPlanHourlyUsage.maximumHourCount, max(AgentPlanHourlyUsage.minimumHourCount, hours))
   }
 
   /// Clamps reset-credit minutes to the process-friendly settings range.
