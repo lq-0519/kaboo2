@@ -37,7 +37,11 @@ final class SettingsWindowController: NSWindowController {
 
 /// 管理设置窗口的原生标签页，沿用同一份设置数据和控件事件。
 final class SettingsViewController: NSViewController, NSTextFieldDelegate, NSToolbarDelegate,
-  NSTabViewDelegate {
+  NSTabViewDelegate, NSTableViewDataSource, NSTableViewDelegate {
+  /// 外部模型表格内部使用的本地拖拽类型，避免接收文件或普通文本。
+  private static let catalogRowPasteboardType = NSPasteboard.PasteboardType(
+    "com.local.CodexQuota.external-model-row")
+
   /// Shared store that persists and applies application-level preferences.
   private let store: CodexQuotaStore
 
@@ -88,6 +92,31 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate, NSToo
   private let planCatalogInfo = NSTextField(wrappingLabelWithString: "")
   /// 输入错误仅在设置内展示，不影响已有的上下文选择。
   private let windowError = NSTextField(wrappingLabelWithString: "")
+
+  /// 展示全部外部模型的原生表格，每行包含勾选框、显示名称和模型 ID。
+  private let catalogTable = NSTableView()
+  /// 承载外部模型表格的滚动区域，固定高度避免长列表撑高设置窗口。
+  private let catalogScroll = NSScrollView()
+  /// 把用户调整后的模型顺序和勾选状态提交给协调器保存。
+  private let saveCatalogButton = NSButton(title: "保存", target: nil, action: nil)
+  /// 丢弃未保存草稿并从磁盘重新读取 Codex 模型目录。
+  private let reloadCatalogButton = NSButton(title: "重新读取", target: nil, action: nil)
+  /// 说明外部模型勾选、排序和保存后自动重启的作用范围。
+  private let catalogHintLabel = NSTextField(wrappingLabelWithString:
+    "仅管理 Agent Plan 使用的 Codex 外部模型。勾选的模型才会显示，拖动可调整顺序；保存后会等待所有会话结束并自动重启 Codex。"
+  )
+  /// 展示外部模型读取、保存、目录冲突和等待重启状态。
+  private let catalogStatusLabel = NSTextField(wrappingLabelWithString: "正在读取外部模型…")
+  /// 当前表格里的外部模型草稿，数组顺序就是保存后的展示顺序。
+  private var catalogDraft: [AgentPlanCatalogModel] = []
+  /// 最近一次从 Codex 配置读取到的外部模型状态，用于识别未保存修改。
+  private var catalogPersisted: [AgentPlanCatalogModel] = []
+  /// 标记是否完成首次配置同步，避免读取期间覆盖用户正在编辑的草稿。
+  private var catalogInitialized = false
+  /// 标记目录在别处发生变化且当前存在未保存草稿，需要重新读取后才能保存。
+  private var catalogConflict = false
+  /// 标记表格当前是否允许勾选和拖动，保存中或目录冲突时会关闭。
+  private var catalogEditable = false
 
   /// Explicit HTTP or WebSocket-first choice, disabled until the saved configuration is known.
   private let transportPopup = NSPopUpButton(frame: .zero, pullsDown: false)
@@ -639,6 +668,42 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate, NSToo
     for button in [applyPlanWindowButton, resetPersonalWindowButton, resetCompanyWindowButton] {
       button.controlSize = .small
     }
+    let catalogColumn = NSTableColumn(
+      identifier: NSUserInterfaceItemIdentifier("ExternalModelColumn"))
+    catalogColumn.resizingMask = .autoresizingMask
+    catalogColumn.width = 480
+    catalogTable.addTableColumn(catalogColumn)
+    catalogTable.headerView = nil
+    catalogTable.rowHeight = 44
+    catalogTable.intercellSpacing = NSSize(width: 0, height: 2)
+    catalogTable.selectionHighlightStyle = .none
+    catalogTable.backgroundColor = .clear
+    catalogTable.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
+    catalogTable.dataSource = self
+    catalogTable.delegate = self
+    catalogTable.registerForDraggedTypes([Self.catalogRowPasteboardType])
+    catalogTable.setDraggingSourceOperationMask(.move, forLocal: true)
+    catalogTable.setAccessibilityLabel("Codex 外部模型")
+    catalogScroll.documentView = catalogTable
+    catalogScroll.hasVerticalScroller = true
+    catalogScroll.hasHorizontalScroller = false
+    catalogScroll.autohidesScrollers = true
+    catalogScroll.drawsBackground = false
+    catalogScroll.borderType = .noBorder
+    catalogScroll.translatesAutoresizingMaskIntoConstraints = false
+    catalogScroll.heightAnchor.constraint(equalToConstant: 280).isActive = true
+    catalogScroll.setAccessibilityLabel("Codex 外部模型列表")
+    saveCatalogButton.target = self
+    saveCatalogButton.action = #selector(saveCatalog)
+    saveCatalogButton.controlSize = .small
+    reloadCatalogButton.target = self
+    reloadCatalogButton.action = #selector(reloadCatalog)
+    reloadCatalogButton.controlSize = .small
+    for label in [catalogHintLabel, catalogStatusLabel] {
+      label.font = .systemFont(ofSize: 11)
+      label.textColor = .secondaryLabelColor
+      label.maximumNumberOfLines = 3
+    }
     let planGrid = settingsGrid(rows: [
       [settingLabel("显示方式"), trailingControls([planDisplayMode])],
       [settingLabel("超预算时标红今日 USD"), trailingControls([planOverspendSwitch])],
@@ -689,6 +754,11 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate, NSToo
       ]),
       section("当前状态", rows: [planStatus]),
     ])
+    addPage("外部模型", symbol: "list.bullet.rectangle", sections: [
+      section("外部模型", action: reloadCatalogButton, rows: [
+        catalogScroll, catalogHintLabel, trailingControls([saveCatalogButton]), catalogStatusLabel,
+      ]),
+    ])
     addPage("重置卡", symbol: "creditcard", sections: [
       section("到期提醒", rows: [creditReminderGrid]),
       section("自动使用", rows: [creditAutoUseGrid, creditAutoUseHintLabel]),
@@ -732,7 +802,9 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate, NSToo
     ])
 
     store.onProviderChange = { [weak self] in
-      self?.renderPlanStatus()
+      guard let self, self.isViewLoaded else { return }
+      self.renderPlanStatus()
+      self.renderCatalog()
     }
     store.onGreetingChange = { [weak self] in
       guard let self, self.isViewLoaded else { return }
@@ -748,6 +820,7 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate, NSToo
     }
     render()
     updateTransport()
+    renderCatalog()
   }
 
   /// Renders cached settings immediately and obtains a display-only fresh list on every opening.
@@ -756,6 +829,7 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate, NSToo
     fillPlanWindow(force: true)
     render()
     updateTransport()
+    renderCatalog()
     store.refreshCreditsForSettings()
     store.refreshResetNotificationAuthorizationStatus { [weak self] in
       self?.render()
@@ -898,7 +972,7 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate, NSToo
     let companyDefault = selected?.companyDefault.map { "\($0) tokens" } ?? unavailable
     companyWindowDefault.stringValue = "Agent Plan 默认：\(companyDefault)"
     planWindowHint.stringValue = selected == nil
-      ? (route.config?.windowIssue ?? "切换到 Agent Plan 后选择模型。")
+      ? (route.config?.catalogIssue ?? "切换到 Agent Plan 后选择模型。")
       : "只修改所选模型的 Agent Plan 窗口，不修改个人设置或压缩阈值。配置变更后会等当前任务结束再重启 Codex。"
     if let config = route.config, config.isPlan {
       let model = config.model ?? "未设置"
@@ -924,6 +998,212 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate, NSToo
     planStatus.stringValue = messages.joined(separator: " · ")
     planStatus.textColor = route.message.isEmpty ? .secondaryLabelColor : .systemOrange
     resizeToFitContents()
+  }
+
+  /// 将协调器读取到的外部模型同步到表格；有未保存草稿时保留用户编辑，并提示目录外部变更。
+  private func renderCatalog() {
+    let route = store.provider
+    let knownPlan = route.config?.isPlan == true
+    let persisted: [AgentPlanCatalogModel]
+    if let config = route.config {
+      persisted = config.isPlan ? config.catalogModels : []
+    } else {
+      persisted = catalogPersisted
+    }
+    let previousDraft = catalogDraft
+    let previousEditable = catalogEditable
+    let hadUnsavedChanges = catalogInitialized && catalogDraft != catalogPersisted
+    let externalConflict = knownPlan && hadUnsavedChanges
+      && catalogPersisted != persisted && catalogDraft != persisted
+    if route.config != nil,
+      (!knownPlan || !catalogInitialized || !hadUnsavedChanges || catalogDraft == persisted)
+    {
+      catalogDraft = persisted
+      catalogInitialized = true
+    }
+    catalogPersisted = persisted
+    catalogConflict = externalConflict
+    catalogEditable = route.config?.isPlan == true && route.config?.catalogIssue == nil
+      && !persisted.isEmpty && !route.isSavingCatalog && !externalConflict
+    if catalogDraft != previousDraft || catalogEditable != previousEditable {
+      catalogTable.reloadData()
+    }
+    updateCatalogControls()
+  }
+
+  /// 根据当前草稿、保存状态和配置问题刷新外部模型按钮与提示，不重建表格控件。
+  private func updateCatalogControls() {
+    let route = store.provider
+    let hasUnsavedChanges = catalogInitialized && catalogDraft != catalogPersisted
+    let hasVisibleModel = catalogDraft.contains { $0.isVisible }
+    let saving = route.isSavingCatalog
+    saveCatalogButton.isEnabled = catalogEditable && !saving && !catalogConflict
+      && hasUnsavedChanges && hasVisibleModel
+    reloadCatalogButton.isEnabled = !saving
+    let status: String
+    var color: NSColor = .secondaryLabelColor
+    if let config = route.config {
+      if !config.isPlan {
+        status = "切换到 Agent Plan 后可管理外部模型。"
+      } else if let issue = config.catalogIssue {
+        status = issue
+        color = .systemOrange
+      } else if route.isSavingCatalog {
+        status = "正在保存外部模型…"
+      } else if catalogConflict {
+        status = "模型目录已在别处更新，请点击“重新读取”后再保存。"
+        color = .systemOrange
+      } else if !route.message.isEmpty {
+        status = route.message
+        color = .systemOrange
+      } else if catalogDraft.isEmpty {
+        status = "当前目录没有可管理的外部模型。"
+        color = .systemOrange
+      } else if !hasVisibleModel {
+        status = "至少勾选一个模型后才能保存。"
+        color = .systemOrange
+      } else if let defaultModel = config.model,
+        let selected = catalogDraft.first(where: { $0.slug == defaultModel }),
+        !selected.isVisible
+      {
+        status = "当前默认模型“\(selected.name)”未勾选，保存后不会出现在模型选择器中。"
+        color = .systemOrange
+      } else if hasUnsavedChanges {
+        status = "有未保存的修改。"
+      } else {
+        status = "已与 Codex 配置一致。"
+      }
+    } else {
+      status = "正在读取外部模型…"
+    }
+    catalogStatusLabel.stringValue = status
+    catalogStatusLabel.textColor = color
+  }
+
+  /// 更新指定模型在草稿中的勾选状态，并在选择实际变化后刷新保存按钮。
+  /// - Parameters:
+  ///   - visible: 用户勾选后的目标状态；true 表示在 Codex 模型选择器中展示。
+  ///   - slug: 被修改模型的唯一标识，用于在表格重排后仍能定位正确条目。
+  private func setCatalogVisibility(_ visible: Bool, for slug: String) {
+    guard catalogEditable, let index = catalogDraft.firstIndex(where: { $0.slug == slug }),
+      catalogDraft[index].isVisible != visible
+    else { return }
+    catalogDraft[index].isVisible = visible
+    updateCatalogControls()
+  }
+
+  /// 将外部模型草稿提交给协调器保存；至少需要一个勾选模型，成功后由协调器等待会话结束并重启 Codex。
+  @objc private func saveCatalog() {
+    guard catalogEditable, !store.provider.isSavingCatalog else { return }
+    guard catalogDraft.contains(where: { $0.isVisible }) else {
+      catalogStatusLabel.stringValue = "至少保留一个外部模型。"
+      catalogStatusLabel.textColor = .systemOrange
+      return
+    }
+    store.provider.setModels(AgentPlanModelsEdit(models: catalogDraft))
+  }
+
+  /// 丢弃尚未保存的外部模型草稿，并让协调器重新读取磁盘上的 Codex 模型目录。
+  @objc private func reloadCatalog() {
+    guard !store.provider.isSavingCatalog else { return }
+    catalogInitialized = false
+    catalogDraft = []
+    catalogPersisted = []
+    catalogConflict = false
+    catalogEditable = false
+    catalogTable.reloadData()
+    updateCatalogControls()
+    store.provider.reloadConfiguration()
+  }
+
+  /// 返回外部模型表格的数据行数，表格只展示当前草稿中的模型。
+  func numberOfRows(in tableView: NSTableView) -> Int {
+    guard tableView === catalogTable else { return 0 }
+    return catalogDraft.count
+  }
+
+  /// 为外部模型表格创建或复用带勾选框的行视图，并绑定该行的可见性回调。
+  /// - Parameters:
+  ///   - tableView: 请求行视图的外部模型表格。
+  ///   - tableColumn: 当前列；外部模型表只有一列。
+  ///   - row: 行号，对应 catalogDraft 中的模型索引。
+  /// - Returns: 配置好当前模型和交互状态的原生行视图。
+  func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+    guard tableView === catalogTable, row >= 0, row < catalogDraft.count else { return nil }
+    let identifier = NSUserInterfaceItemIdentifier("ExternalModelRowView")
+    let rowView: ExternalModelRowView
+    if let reused = tableView.makeView(withIdentifier: identifier, owner: self)
+      as? ExternalModelRowView
+    {
+      rowView = reused
+    } else {
+      rowView = ExternalModelRowView()
+      rowView.identifier = identifier
+    }
+    let model = catalogDraft[row]
+    rowView.update(model: model, isEnabled: catalogEditable) { [weak self] isVisible in
+      self?.setCatalogVisibility(isVisible, for: model.slug)
+    }
+    return rowView
+  }
+
+  /// 为外部模型表格提供可拖动的行数据，仅在当前允许编辑时启动拖动。
+  /// - Parameters:
+  ///   - tableView: 正在发起拖动的表格。
+  ///   - row: 被拖动行在 catalogDraft 中的索引。
+  /// - Returns: 携带源行索引的粘贴板项；保存中或目录冲突时返回 nil 禁止拖动。
+  func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int)
+    -> NSPasteboardWriting?
+  {
+    guard tableView === catalogTable, catalogEditable, row >= 0, row < catalogDraft.count else {
+      return nil
+    }
+    let item = NSPasteboardItem()
+    item.setString(String(row), forType: Self.catalogRowPasteboardType)
+    return item
+  }
+
+  /// 校验拖放目标，只接受来自外部模型表格内部的移动操作。
+  /// - Parameters:
+  ///   - tableView: 接收拖放的外部模型表格。
+  ///   - info: 当前拖放会话，包含粘贴板中的源行索引。
+  ///   - row: 目标行号，允许等于模型数量以表示放到列表末尾。
+  ///   - dropOperation: 建议的放置方式；这里始终改为 above，避免把行嵌套成子项。
+  /// - Returns: 接受时返回 move，否则返回空操作。
+  func tableView(
+    _ tableView: NSTableView, validateDrop info: NSDraggingInfo, proposedRow row: Int,
+    proposedDropOperation dropOperation: NSTableView.DropOperation
+  ) -> NSDragOperation {
+    guard tableView === catalogTable, catalogEditable,
+      info.draggingPasteboard.string(forType: Self.catalogRowPasteboardType) != nil
+    else { return [] }
+    tableView.setDropRow(row, dropOperation: .above)
+    return .move
+  }
+
+  /// 完成外部模型行移动并更新草稿顺序，随后刷新保存按钮和状态提示。
+  /// - Parameters:
+  ///   - tableView: 接收拖放的外部模型表格。
+  ///   - info: 当前拖放会话，粘贴板中保存源行索引。
+  ///   - row: 放置目标行号，等于模型数量时表示放到末尾。
+  ///   - dropOperation: 已由校验阶段统一为 above 的放置方式。
+  /// - Returns: 顺序实际变化时返回 true；源和目标相同或数据无效时返回 false。
+  func tableView(
+    _ tableView: NSTableView, acceptDrop info: NSDraggingInfo, row: Int,
+    dropOperation: NSTableView.DropOperation
+  ) -> Bool {
+    guard tableView === catalogTable, catalogEditable,
+      let raw = info.draggingPasteboard.string(forType: Self.catalogRowPasteboardType),
+      let source = Int(raw), source >= 0, source < catalogDraft.count
+    else { return false }
+    let destination = source < row ? row - 1 : row
+    guard destination != source else { return false }
+    let item = catalogDraft.remove(at: source)
+    let insertIndex = max(0, min(destination, catalogDraft.count))
+    catalogDraft.insert(item, at: min(insertIndex, catalogDraft.count))
+    catalogTable.reloadData()
+    updateCatalogControls()
+    return true
   }
 
   /// 保存下拉菜单中的展示方式，使用已有的余额和日用量立即重绘菜单栏。
@@ -1774,6 +2054,77 @@ private final class SettingsGroupView: NSStackView {
 private final class SettingsContentView: NSView {
   /// Uses a top-left origin so initial scrolling and expanding status rows preserve reading order.
   override var isFlipped: Bool { true }
+}
+
+/// 外部模型列表中的原生行视图，左侧提供勾选框，右侧展示名称和模型 ID。
+private final class ExternalModelRowView: NSTableCellView {
+  /// 用户切换勾选框时回调目标可见性，由设置页更新草稿并刷新保存状态。
+  var onVisibilityChanged: ((Bool) -> Void)?
+  /// 左侧勾选框，控制模型是否写入 Codex 模型选择器的可见列表。
+  private let checkbox = NSButton(checkboxWithTitle: "", target: nil, action: nil)
+  /// 主标题，展示模型在 Codex 中的显示名称。
+  private let nameLabel = NSTextField(labelWithString: "")
+  /// 副标题，展示用于覆盖匹配和排错的模型唯一标识。
+  private let slugLabel = NSTextField(labelWithString: "")
+
+  /// 构建固定布局的勾选框和两行文字，内部控件通过 Auto Layout 跟随行宽调整。
+  init() {
+    super.init(frame: .zero)
+    checkbox.target = self
+    checkbox.action = #selector(visibilityChanged)
+    checkbox.setAccessibilityLabel("在 Codex 中显示")
+    nameLabel.font = .systemFont(ofSize: 13, weight: .medium)
+    nameLabel.lineBreakMode = .byTruncatingTail
+    nameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    slugLabel.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+    slugLabel.textColor = .secondaryLabelColor
+    slugLabel.lineBreakMode = .byTruncatingTail
+    slugLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    let labels = NSStackView(views: [nameLabel, slugLabel])
+    labels.orientation = .vertical
+    labels.alignment = .leading
+    labels.spacing = 2
+    labels.translatesAutoresizingMaskIntoConstraints = false
+    checkbox.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(checkbox)
+    addSubview(labels)
+    NSLayoutConstraint.activate([
+      checkbox.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
+      checkbox.centerYAnchor.constraint(equalTo: centerYAnchor),
+      labels.leadingAnchor.constraint(equalTo: checkbox.trailingAnchor, constant: 8),
+      labels.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
+      labels.centerYAnchor.constraint(equalTo: centerYAnchor),
+    ])
+  }
+
+  /// 禁止从归档界面创建该行视图，确保所有控件和约束由代码统一生成。
+  required init?(coder: NSCoder) {
+    fatalError("init(coder:) is not supported")
+  }
+
+  /// 更新一行显示的模型信息和可编辑状态，并绑定本次行对象的勾选回调。
+  /// - Parameters:
+  ///   - model: 要显示的模型名称、唯一标识和当前勾选状态。
+  ///   - isEnabled: 是否允许用户切换勾选框；保存中、非 Agent Plan 或目录冲突时为 false。
+  ///   - onVisibilityChanged: 勾选状态改变后的回调，参数是用户期望的新可见性。
+  func update(
+    model: AgentPlanCatalogModel,
+    isEnabled: Bool,
+    onVisibilityChanged: @escaping (Bool) -> Void
+  ) {
+    checkbox.state = model.isVisible ? .on : .off
+    checkbox.isEnabled = isEnabled
+    nameLabel.stringValue = model.name
+    slugLabel.stringValue = model.slug
+    toolTip = "\(model.name) (\(model.slug))"
+    checkbox.setAccessibilityLabel("在 Codex 中显示 \(model.name)")
+    self.onVisibilityChanged = onVisibilityChanged
+  }
+
+  /// 将勾选框的当前状态转交给当前行绑定的模型回调，避免跨行复用造成错位。
+  @objc private func visibilityChanged() {
+    onVisibilityChanged?(checkbox.state == .on)
+  }
 }
 
 /// Compact native two-column card/time row without a scheduling toggle.

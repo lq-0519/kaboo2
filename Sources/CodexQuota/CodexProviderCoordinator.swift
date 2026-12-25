@@ -16,10 +16,14 @@ struct ProviderConfiguration {
   let catalog: URL?
   /// 当前可编辑的 Agent Plan 模型。
   let models: [AgentPlanModelWindow]
-  /// 公司模式下不能编辑窗口时的具体原因。
-  let windowIssue: String?
-  /// 本轮是否修改了上下文，需要让桌面进程重新加载。
+  /// Agent Plan 模型目录中的全部外部模型，包含隐藏项及保存后的展示顺序。
+  let catalogModels: [AgentPlanCatalogModel]
+  /// 目录或上下文窗口不能编辑时的具体原因。
+  let catalogIssue: String?
+  /// 本轮是否保存了上下文窗口，需要等待 Codex 空闲后重启。
   let changedWindow: Bool
+  /// 本轮是否保存了外部模型顺序或可见性，需要等待 Codex 空闲后重启。
+  let changedCatalog: Bool
   /// 只按提供方识别公司模式，同名模型可能来自两种额度。
   var isPlan: Bool { provider == "arkcli-agent-plan" }
   /// 检测等待退出期间是否又发生了保存或文件替换。
@@ -58,16 +62,22 @@ final class CodexProviderCoordinator {
   private var observedStamp = ""
   /// 下轮需要重新读取配置，包括上下文偏好被编辑的情况。
   private var reload = true
-  /// 下次读取时提交的逐模型编辑，避免在主线程写配置。
-  private var windowEdit: AgentPlanWindowEdit?
+  /// 下次读取时提交的配置编辑，避免在主线程写配置。
+  private var providerEdit: CodexProviderEdit?
   /// 从用户提交到写入结果返回期间，防止重复点击与切换编辑模型。
   private(set) var isSavingWindow = false
+  /// 外部模型保存期间禁用列表操作，避免并发提交覆盖新的顺序或勾选状态。
+  private(set) var isSavingCatalog = false
   /// 绑定被观察的桌面进程；用户自行关闭或重开后不再沿用旧进程的重启请求。
   private var observedPID: pid_t?
   /// 该进程首次观察到的模式（或已请求重载的模式）；仅个人与公司之间的变化需要重启。
   private var desktopPlanMode: Bool?
   /// 当前实例是否还需加载手动保存的公司上下文窗口，切回个人模式时取消。
   private var pendingWindowReload = false
+  /// 当前实例是否还需加载刚保存的外部模型顺序和可见性。
+  private var pendingCatalogReload = false
+  /// 连续确认空闲的次数，避免在排队消息接续执行前过早重启 Codex。
+  private var consecutiveIdlePolls = 0
   /// 读取失败时等待下一次重读，避免外部配置分步写入导致停留在中间状态。
   private var retryRead: Date?
   /// 最新成功读取的配置，与运行中会话的路由分别保留。
@@ -113,11 +123,33 @@ final class CodexProviderCoordinator {
 
   /// 通过 edit 指定模型和修改动作；串行提交并等待结果后才更新设置页。
   func setWindow(_ edit: AgentPlanWindowEdit) {
-    guard !isSavingWindow, config?.isPlan == true else { return }
-    windowEdit = edit
+    guard !isSavingWindow, !isSavingCatalog, config?.isPlan == true else { return }
+    providerEdit = .window(edit)
     isSavingWindow = true
     message = "正在保存上下文窗口…"
     reload = true
+    onChange?()
+    poll()
+  }
+
+  /// 提交外部模型的完整顺序和勾选状态，保存完成后等待所有 Codex 会话结束再自动重启。
+  /// - Parameter edit: 用户确认保存的全部外部模型；顺序即期望的展示顺序，每项同时给出勾选状态。
+  func setModels(_ edit: AgentPlanModelsEdit) {
+    guard !isSavingWindow, !isSavingCatalog, config?.isPlan == true else { return }
+    providerEdit = .models(edit)
+    isSavingCatalog = true
+    message = "正在保存外部模型…"
+    reload = true
+    onChange?()
+    poll()
+  }
+
+  /// 重新读取磁盘上的 Codex 配置和模型目录，供设置页手动刷新使用。
+  func reloadConfiguration() {
+    guard timer != nil else { return }
+    retryRead = nil
+    reload = true
+    message = "正在重新读取 Codex 配置…"
     onChange?()
     poll()
   }
@@ -139,8 +171,8 @@ final class CodexProviderCoordinator {
     }
     if let retryRead, retryRead <= Date() { reload = true }
     let read = reload
-    let edit = windowEdit
-    windowEdit = nil
+    let edit = providerEdit
+    providerEdit = nil
     if read { retryRead = nil }
     reload = false
     let app = desktop
@@ -156,7 +188,12 @@ final class CodexProviderCoordinator {
       DispatchQueue.main.async {
         guard let self, self.timer != nil else { return }
         self.working = false
-        if edit != nil { self.isSavingWindow = false }
+        if let edit {
+          switch edit {
+          case .window: self.isSavingWindow = false
+          case .models: self.isSavingCatalog = false
+          }
+        }
         guard !self.reload else { self.poll(); return }
         let old = (self.activity, self.message)
         defer {
@@ -167,6 +204,8 @@ final class CodexProviderCoordinator {
           self.observedPID = app?.processIdentifier
           self.desktopPlanMode = nil
           self.pendingWindowReload = false
+          self.pendingCatalogReload = false
+          self.consecutiveIdlePolls = 0
           if self.config?.isSupported == true { self.message = "" }
         }
         if let route {
@@ -178,14 +217,36 @@ final class CodexProviderCoordinator {
             if !snapshot.isSupported {
               self.desktopPlanMode = nil
               self.pendingWindowReload = false
+              self.pendingCatalogReload = false
             } else if !snapshot.isPlan {
               self.pendingWindowReload = false
-            } else if snapshot.changedWindow && app != nil {
-              self.pendingWindowReload = true
+              self.pendingCatalogReload = false
+            } else {
+              if snapshot.changedWindow {
+                if app != nil {
+                  self.pendingWindowReload = true
+                  self.message = "配置已保存，等待所有会话结束后重启 Codex"
+                } else {
+                  self.message = "上下文窗口已保存，下次打开 Codex 生效"
+                }
+              }
+              if snapshot.changedCatalog {
+                if app != nil {
+                  self.pendingCatalogReload = true
+                  self.message = "外部模型已保存，等待所有会话结束后重启 Codex"
+                } else {
+                  self.message = "外部模型已保存，下次打开 Codex 生效"
+                }
+              }
             }
           } catch {
-            if edit != nil {
-              self.message = "窗口保存失败，\(error.localizedDescription)"
+            if let edit {
+              let prefix: String
+              switch edit {
+              case .window: prefix = "窗口保存失败"
+              case .models: prefix = "外部模型保存失败"
+              }
+              self.message = "\(prefix)，\(error.localizedDescription)"
               return
             }
             self.config = nil
@@ -198,19 +259,39 @@ final class CodexProviderCoordinator {
           snapshot.isSupported, snapshot.unchanged else { return }
         if self.desktopPlanMode == nil { self.desktopPlanMode = snapshot.isPlan }
         let providerChanged = self.desktopPlanMode != snapshot.isPlan
-        guard providerChanged || self.pendingWindowReload else { return }
-        let reason = providerChanged
-          ? (snapshot.isPlan ? "已切换至 Agent Plan" : "已切回个人 Codex") : "上下文窗口已保存"
+        guard providerChanged || self.pendingWindowReload || self.pendingCatalogReload else {
+          self.consecutiveIdlePolls = 0
+          return
+        }
+        let reason: String
+        if providerChanged {
+          reason = snapshot.isPlan ? "已切换至 Agent Plan" : "已切回个人 Codex"
+        } else if self.pendingCatalogReload && self.pendingWindowReload {
+          reason = "外部模型和上下文窗口已保存"
+        } else if self.pendingCatalogReload {
+          reason = "外部模型已保存"
+        } else {
+          reason = "上下文窗口已保存"
+        }
         guard launch != nil, case .success(let current) = running else {
+          self.consecutiveIdlePolls = 0
           self.message = "\(reason)，等待确认任务状态后重启 Codex"
           return
         }
         guard !current.busy else {
-          self.message = "\(reason)，等待当前任务结束后重启 Codex"
+          self.consecutiveIdlePolls = 0
+          self.message = "\(reason)，等待所有会话结束后重启 Codex"
           return
         }
+        self.consecutiveIdlePolls += 1
+        guard self.consecutiveIdlePolls >= 2 else {
+          self.message = "\(reason)，确认所有会话已结束后重启 Codex"
+          return
+        }
+        self.consecutiveIdlePolls = 0
         self.desktopPlanMode = snapshot.isPlan
         self.pendingWindowReload = false
+        self.pendingCatalogReload = false
         self.restartDesktop(app, reason: reason)
       }
     }

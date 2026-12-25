@@ -159,13 +159,27 @@ final class CodexTransportSettings {
       version, config, userConfig)
   }
 
-  /// 根据生效配置识别提供方。edit 为空时读取状态并补回已保存的公司覆盖，否则只编辑指定模型。
-  func provider(edit: AgentPlanWindowEdit? = nil) throws -> ProviderConfiguration {
+  /// 根据生效配置识别提供方，并按 edit 保存上下文窗口或外部模型展示设置。
+  /// - Parameter edit: 要写入的编辑；为 nil 时只读取状态并补回已保存的公司覆盖。
+  func provider(edit: CodexProviderEdit? = nil) throws -> ProviderConfiguration {
     try withSession { session in
       let stamp = ProviderConfiguration.stamp(homeURL)
       let before = try inspect(session)
       guard stamp == ProviderConfiguration.stamp(homeURL) else {
         throw CodexQuotaError.transport("配置正在变化，请稍后重试")
+      }
+      let requestedWindowEdit: AgentPlanWindowEdit?
+      let requestedModelEdit: AgentPlanModelsEdit?
+      switch edit {
+      case .window(let value):
+        requestedWindowEdit = value
+        requestedModelEdit = nil
+      case .models(let value):
+        requestedWindowEdit = nil
+        requestedModelEdit = value
+      case nil:
+        requestedWindowEdit = nil
+        requestedModelEdit = nil
       }
       let id = before.config["model_provider"] as? String ?? "openai"
       let model = before.config["model"] as? String
@@ -188,6 +202,7 @@ final class CodexTransportSettings {
         : before.snapshot.mode != nil && before.snapshot.restriction == nil
       var source: URL?
       var models: [AgentPlanModelWindow] = []
+      var catalogModels: [AgentPlanCatalogModel] = []
       var issue: String?
       var updated = false
 
@@ -208,7 +223,7 @@ final class CodexTransportSettings {
             "reloadUserConfig": false,
           ])
           guard result["status"] as? String == "ok" else {
-            throw CodexQuotaError.transport("上下文窗口写入失败")
+            throw CodexQuotaError.transport("模型配置写入失败")
           }
           let after = try inspect(session)
           guard after.config[windowKey] as? Int == window,
@@ -232,48 +247,81 @@ final class CodexTransportSettings {
           let sourceStamp = ProviderConfiguration.stamp(homeURL, catalog: sourceURL)
           if let catalog = try? AgentPlanContextCatalog(url: sourceURL) {
             let personal = AgentPlanContextCatalog.personalDefaults(in: homeURL)
-            let baseline = catalog.windows(globalWindow: originalWindow, overrides: [:], personal: personal)
-            let editable = Dictionary(baseline.map { ($0.slug, $0) }, uniquingKeysWith: { first, _ in first })
+            let allWindows = catalog.windows(
+              globalWindow: originalWindow, overrides: [:], personal: personal, includeHidden: true)
+            let editableWindows = Dictionary(
+              allWindows.map { ($0.slug, $0) }, uniquingKeysWith: { first, _ in first })
             var overrides = (previous["windows"] as? [String: Int] ?? [:]).filter { slug, value in
-              guard let item = editable[slug] else { return false }
+              guard let item = editableWindows[slug] else { return false }
               return value > 0 && value <= (item.maximum ?? Int(Int32.max))
             }
-            if let edit {
-              guard let item = editable[edit.slug] else {
+            let sourceCatalog = catalog.catalogModels()
+            let sourceSlugs = Set(sourceCatalog.map(\.slug))
+            let sourceOrder = sourceCatalog.map(\.slug)
+            var seenOrder = Set<String>()
+            var catalogOrder = (previous["catalogOrder"] as? [String] ?? []).filter {
+              sourceSlugs.contains($0) && seenOrder.insert($0).inserted
+            }
+            let sourceVisibility = Dictionary(
+              sourceCatalog.map { ($0.slug, $0.isVisible) },
+              uniquingKeysWith: { first, _ in first })
+            var catalogVisibility: [String: Bool] = [:]
+            let savedVisibility = previous["catalogVisibility"] as? [String: Any] ?? [:]
+            for (slug, rawValue) in savedVisibility {
+              guard sourceSlugs.contains(slug), let isVisible = rawValue as? Bool else { continue }
+              catalogVisibility[slug] = isVisible
+            }
+            catalogVisibility = catalogVisibility.filter { sourceVisibility[$0.key] != $0.value }
+            if catalogOrder == sourceOrder { catalogOrder = [] }
+            if let requestedModelEdit {
+              let normalized = try catalog.catalogOverrides(for: requestedModelEdit.models)
+              catalogOrder = normalized.order
+              catalogVisibility = normalized.visibility
+            }
+            if let requestedWindowEdit {
+              guard let item = editableWindows[requestedWindowEdit.slug] else {
                 throw CodexQuotaError.transport("当前公司目录已不包含该模型")
               }
-              switch edit.target {
+              switch requestedWindowEdit.target {
               case .custom(let value):
                 guard value > 0 && value <= (item.maximum ?? Int(Int32.max)) else {
                   throw CodexQuotaError.transport("请输入不超过该模型上限的正整数")
                 }
-                overrides[edit.slug] = value
+                overrides[requestedWindowEdit.slug] = value
               case .personalDefault:
                 guard let value = item.resettableWindow else {
                   throw CodexQuotaError.transport("没有可用的个人 Codex 默认窗口")
                 }
-                overrides[edit.slug] = value
+                overrides[requestedWindowEdit.slug] = value
               case .companyDefault:
-                overrides.removeValue(forKey: edit.slug)
+                overrides.removeValue(forKey: requestedWindowEdit.slug)
               }
             }
             guard sourceStamp == ProviderConfiguration.stamp(homeURL, catalog: sourceURL) else {
               throw CodexQuotaError.transport("模型目录正在变化，请稍后重试")
             }
-            if overrides.isEmpty {
+            let resolvedCatalog = catalog.resolvedModels(
+              order: catalogOrder, visibility: catalogVisibility)
+            let needsOverlay = !overrides.isEmpty || !catalogOrder.isEmpty
+              || !catalogVisibility.isEmpty
+            var state: [String: Any] = ["source": originalPath, "windows": overrides]
+            state["globalWindow"] = originalWindow
+            if !catalogOrder.isEmpty { state["catalogOrder"] = catalogOrder }
+            if !catalogVisibility.isEmpty { state["catalogVisibility"] = catalogVisibility }
+            if !needsOverlay {
               if ownsCatalog { try save(window: originalWindow, catalog: originalPath) }
             } else {
-              let data = try catalog.data(globalWindow: originalWindow, overrides: overrides)
+              let data = try catalog.data(
+                globalWindow: originalWindow, overrides: overrides,
+                catalogOrder: catalogOrder, catalogVisibility: catalogVisibility)
               if (try? Data(contentsOf: overlayURL)) != data {
                 try FileManager.default.createDirectory(
                   at: overlayURL.deletingLastPathComponent(), withIntermediateDirectories: true,
                   attributes: [.posixPermissions: 0o700])
                 try data.write(to: overlayURL, options: .atomic)
-                updated = ownsCatalog
+                if ownsCatalog { updated = true }
               }
               if !ownsCatalog {
-                var state: [String: Any] = ["source": originalPath, "windows": overrides]
-                state["globalWindow"] = originalWindow
                 defaults.set(state, forKey: stateKey)
                 do {
                   try save(window: nil, catalog: overlayURL.path)
@@ -285,10 +333,9 @@ final class CodexTransportSettings {
                 }
               }
             }
-            var state: [String: Any] = ["source": originalPath, "windows": overrides]
-            state["globalWindow"] = originalWindow
-            if !overrides.isEmpty || !previous.isEmpty { defaults.set(state, forKey: stateKey) }
+            if needsOverlay || !previous.isEmpty { defaults.set(state, forKey: stateKey) }
             models = catalog.windows(globalWindow: originalWindow, overrides: overrides, personal: personal)
+            catalogModels = resolvedCatalog
           } else {
             issue = "暂时无法读取公司模型目录"
           }
@@ -308,13 +355,18 @@ final class CodexTransportSettings {
         defaults.set(personalCatalog, forKey: personalCatalogKey)
         defaults.removeObject(forKey: legacyKey)
       }
-      if edit != nil && models.isEmpty {
+      if requestedWindowEdit != nil && models.isEmpty {
+        throw CodexQuotaError.transport(issue ?? "请切换到可编辑的 Agent Plan 配置")
+      }
+      if requestedModelEdit != nil && catalogModels.isEmpty {
         throw CodexQuotaError.transport(issue ?? "请切换到可编辑的 Agent Plan 配置")
       }
       return ProviderConfiguration(
         home: homeURL, stamp: ProviderConfiguration.stamp(homeURL, catalog: source), provider: id,
         isSupported: supported, model: model, catalog: source, models: models,
-        windowIssue: issue, changedWindow: updated)
+        catalogModels: catalogModels, catalogIssue: issue,
+        changedWindow: updated && requestedWindowEdit != nil,
+        changedCatalog: updated && requestedModelEdit != nil)
     }
   }
 

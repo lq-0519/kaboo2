@@ -60,7 +60,11 @@ enum CodexThreadStore {
     var busy = false
   }
 
-  /// 从 home 下的历史表读取 launch 后尚未完成的轮次，排除上次崩溃遗留的运行标记。
+  /// 从 home 下的历史表和排队消息表读取尚未结束的任务，排除上次崩溃遗留的运行标记。
+  /// - Parameters:
+  ///   - home: Codex 配置主目录，用于定位轮次历史、会话路由和排队消息数据库。
+  ///   - launch: 当前 Codex 桌面进程的启动时间，早于该时间的运行标记视为上次异常退出的残留。
+  /// - Returns: 是否存在未结束任务，以及运行中的任务分别使用个人额度还是 Agent Plan。
   static func activity(home: URL, launch: Date) throws -> Activity {
     let history = try ThreadDatabase(home.appendingPathComponent("thread_history_1.sqlite"))
     let rows = try history.query("""
@@ -68,15 +72,26 @@ enum CodexThreadStore {
       WHERE status = 'inProgress' AND started_at >= CAST(? AS INTEGER)
       """, [String(Int(launch.timeIntervalSince1970))])
     var activity = Activity()
-    guard !rows.isEmpty else { return activity }
-    activity.busy = true
-    let state = try ThreadDatabase(home.appendingPathComponent("state_5.sqlite"))
-    for row in rows {
-      let routes = try state.query("SELECT model_provider FROM threads WHERE id = ?", [row[0]])
-      switch routes.first?[0] {
-      case "openai", "codex_quota_http": activity.personal = true
-      case "arkcli-agent-plan": activity.plan = true
-      default: break
+    if !rows.isEmpty {
+      activity.busy = true
+      let state = try ThreadDatabase(home.appendingPathComponent("state_5.sqlite"))
+      for row in rows {
+        let routes = try state.query("SELECT model_provider FROM threads WHERE id = ?", [row[0]])
+        switch routes.first?[0] {
+        case "openai", "codex_quota_http": activity.personal = true
+        case "arkcli-agent-plan": activity.plan = true
+        default: break
+        }
+      }
+    }
+    let queueURL = home.appendingPathComponent("queue_1.sqlite")
+    if FileManager.default.fileExists(atPath: queueURL.path) {
+      let queue = try ThreadDatabase(queueURL)
+      let hasQueueTable = try queue.query(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'queued_items'")
+      if !hasQueueTable.isEmpty {
+        let pending = try queue.query("SELECT 1 FROM queued_items LIMIT 1")
+        if !pending.isEmpty { activity.busy = true }
       }
     }
     return activity
