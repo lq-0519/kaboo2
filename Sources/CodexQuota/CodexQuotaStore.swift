@@ -30,8 +30,6 @@ final class CodexQuotaStore {
   private(set) var planLocalSnapshot: AgentPlanLocalSnapshot?
   /// 正在读本机日志时合并重复触发，不影响菜单栏余额刷新。
   private(set) var planLocalLoading = false
-  /// 小时窗口在读取本机日志期间改变时，等本轮完成后按新窗口重新统计。
-  private var planLocalRefreshPending = false
   /// 本机数据读取错误，不与席位余额的错误混用。
   private(set) var planLocalError: String?
   /// 只更新设置中的联动提示，保留输入中的窗口数字。
@@ -116,7 +114,7 @@ final class CodexQuotaStore {
     }
   }
 
-  /// 弹窗小时用量图与本机统计共用的时间范围，默认最近 10 小时。
+  /// 弹窗小时用量图使用的时间范围，默认最近 10 小时。
   var planHourlyRange: AgentPlanHourlyRange {
     get {
       let stored = UserDefaults.standard.object(forKey: Self.planHourlyHoursKey) as? Int
@@ -130,10 +128,10 @@ final class CodexQuotaStore {
     }
   }
 
-  /// 当前小时窗口对应的整点数，供查询、图表和本机统计使用。
+  /// 当前小时窗口对应的整点数，供公司小时用量查询和图表使用。
   var planHourlyHours: Int { planHourlyRange.hours }
 
-  /// 弹窗日用量图与本机日统计共用的时间范围，默认最近 7 天。
+  /// 弹窗日用量图使用的时间范围，默认最近 7 天。
   var planDailyRange: AgentPlanDailyRange {
     get {
       let stored = UserDefaults.standard.object(forKey: Self.planDailyDaysKey) as? Int
@@ -150,18 +148,12 @@ final class CodexQuotaStore {
   /// 当前日窗口对应的自然日数。
   var planDailyDays: Int { planDailyRange.days }
 
-  /// 范围变化后清空依赖旧窗口的本机快照，并按新窗口重新查询公司额度和本机统计。
+  /// 图表范围变化后按新窗口重新查询公司额度，不改动本机详情使用的固定范围。
   private func refreshForRangeChange() {
-    planLocalSnapshot = nil
     if planLoading {
       planRefreshPending = true
     } else {
       refreshPlan()
-    }
-    if planLocalLoading {
-      planLocalRefreshPending = true
-    } else {
-      refreshPlanLocalStats()
     }
     onChange?()
   }
@@ -187,10 +179,10 @@ final class CodexQuotaStore {
   /// Persisted key for the user-selected HTTPS refresh interval.
   private static let refreshIntervalKey = "quotaRefreshIntervalSeconds"
 
-  /// 保存弹窗小时用量图和本机统计共用的最近小时数。
+  /// 保存弹窗小时用量图使用的最近小时数。
   private static let planHourlyHoursKey = "agentPlan.hourlyHours"
 
-  /// 保存弹窗日用量图和本机日统计共用的最近天数。
+  /// 保存弹窗日用量图使用的最近天数。
   private static let planDailyDaysKey = "agentPlan.dailyDays"
 
   /// Persisted key for the low-frequency reset-credit refresh interval.
@@ -516,15 +508,11 @@ final class CodexQuotaStore {
     guard !isShuttingDown, showsAgentPlanInPopover, !planLocalLoading else { return }
     let home = provider.config?.home ?? CodexTransportSettings().homeURL
     let service = planLocalService
-    let hourCount = planHourlyHours
-    let dayCount = planDailyDays
     planLocalLoading = true
     planLocalError = nil
     onChange?()
     planLocalQueue.async { [weak self] in
-      let result = Result {
-        try service.fetch(home: home, hourCount: hourCount, dayCount: dayCount)
-      }
+      let result = Result { try service.fetch(home: home) }
       DispatchQueue.main.async {
         guard let self, !self.isShuttingDown else { return }
         self.planLocalLoading = false
@@ -533,10 +521,6 @@ final class CodexQuotaStore {
         case .failure: self.planLocalError = "无法读取本机 Agent Plan 记录"
         }
         self.onChange?()
-        if self.planLocalRefreshPending {
-          self.planLocalRefreshPending = false
-          self.refreshPlanLocalStats()
-        }
       }
     }
   }

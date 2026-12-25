@@ -13,9 +13,12 @@ final class AgentPlanLocalDetailsView: NSStackView {
   private let disclosure = PanelActionButton(title: "▾  本机用量与任务", target: nil, action: nil)
   /// 打开已有模型设置，避免在窄弹窗重复铺开目录。
   private let catalog = PanelActionButton(title: "模型目录 ›", target: nil, action: nil)
-  /// 切换小时范围和日范围，以同一个本机快照为数据源。
+  /// 切换固定的小时范围和日范围，以同一个本机快照为数据源；不随顶部图表联动。
   private let range = LocalStatsSegments(
-    labels: [AgentPlanHourlyRange.tenHours.segmentTitle, AgentPlanDailyRange.week.segmentTitle],
+    labels: [
+      AgentPlanLocalStatsService.hourRange.segmentTitle,
+      AgentPlanLocalStatsService.dayRange.segmentTitle,
+    ],
     trackingMode: .selectOne, target: nil, action: nil)
   /// 在同一位置切换模型排行和任务概览。
   private let tab = LocalStatsSegments(labels: ["模型用量", "任务表现"], trackingMode: .selectOne, target: nil, action: nil)
@@ -25,10 +28,6 @@ final class AgentPlanLocalDetailsView: NSStackView {
   private let rows = NSStackView()
   /// 保存上次汇总，避免无关的面板更新触发重复布局。
   private var snapshot: AgentPlanLocalSnapshot?
-  /// 记录当前小时范围，用于在设置改变时同步分段标题和内容。
-  private var hourRange = AgentPlanHourlyRange.tenHours
-  /// 记录当前日范围，用于在设置改变时同步分段标题和内容。
-  private var dayRange = AgentPlanDailyRange.week
   /// 只在需要读取本机记录时显示加载提示。
   private var loading = false
   /// 读取失败时保留最近汇总，并在本区提示。
@@ -89,22 +88,11 @@ final class AgentPlanLocalDetailsView: NSStackView {
   ///   - snapshot: 当前可用的两个时段汇总；首次读取前为空。
   ///   - loading: 后台是否正在扫描本机日志。
   ///   - error: 本机读取错误，可能与已有汇总同时存在。
-  ///   - hourRange: 最近小时统计对应的小时范围。
-  ///   - dayRange: 最近日统计对应的天数范围。
-  func update(
-    snapshot: AgentPlanLocalSnapshot?, loading: Bool, error: String?,
-    hourRange: AgentPlanHourlyRange, dayRange: AgentPlanDailyRange
-  ) {
-    guard self.snapshot != snapshot || self.loading != loading || self.error != error
-      || self.hourRange != hourRange || self.dayRange != dayRange
-    else { return }
+  func update(snapshot: AgentPlanLocalSnapshot?, loading: Bool, error: String?) {
+    guard self.snapshot != snapshot || self.loading != loading || self.error != error else { return }
     self.snapshot = snapshot
     self.loading = loading
     self.error = error
-    self.hourRange = hourRange
-    self.dayRange = dayRange
-    range.setLabel(hourRange.segmentTitle, forSegment: 0)
-    range.setLabel(dayRange.segmentTitle, forSegment: 1)
     if expanded { renderRows() }
   }
 

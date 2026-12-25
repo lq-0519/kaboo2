@@ -104,6 +104,12 @@ struct AgentPlanLocalSnapshot: Equatable {
 
 /// 在独立串行队列上增量读取 Codex 日志，仅保存来源、时间、计数和耗时。
 final class AgentPlanLocalStatsService {
+  /// 本机详情固定展示的小时范围，独立于顶部 USD 图表的时间范围选择。
+  static let hourRange = AgentPlanHourlyRange.tenHours
+
+  /// 本机详情固定展示的天数范围，独立于顶部 USD 图表的时间范围选择。
+  static let dayRange = AgentPlanDailyRange.week
+
   /// 一个通过累加快照核对的增量，等待索引确认其所属轮次。
   private struct Observation {
     /// 日志中的事件时刻，用于分入两段统计范围。
@@ -179,13 +185,10 @@ final class AgentPlanLocalStatsService {
   /// - Parameters:
   ///   - home: 当前 Codex 会话数据库和本机日志的目录。
   ///   - now: 刷新时刻，决定北京时间窗口以及本次快照的上限。
-  ///   - hourCount: 本机最近时段统计包含的小时数。
-  ///   - dayCount: 本机最近天数统计包含的自然日数。
-  func fetch(
-    home: URL, now: Date = Date(), hourCount: Int = AgentPlanHourlyUsage.defaultHourCount,
-    dayCount: Int = AgentPlanDailyRange.week.days
-  ) throws -> AgentPlanLocalSnapshot {
+  func fetch(home: URL, now: Date = Date()) throws -> AgentPlanLocalSnapshot {
     let calendar = AgentPlanTrend.calendar
+    let hourCount = Self.hourRange.hours
+    let dayCount = Self.dayRange.days
     let count = max(1, dayCount)
     let dayStart = calendar.date(
       byAdding: .day, value: -(count - 1), to: calendar.startOfDay(for: now)) ?? now

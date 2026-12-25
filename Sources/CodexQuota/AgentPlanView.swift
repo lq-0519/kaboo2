@@ -153,18 +153,17 @@ final class AgentPlanView: NSStackView {
     status.stringValue = [label, store.planError ?? (trend?.partial == true ? "今日仍在统计" : nil)]
       .compactMap { $0 }.joined(separator: " · ")
     localDetails.update(
-      snapshot: store.planLocalSnapshot, loading: store.planLocalLoading, error: store.planLocalError,
-      hourRange: hourlyRange, dayRange: dailyRange)
+      snapshot: store.planLocalSnapshot, loading: store.planLocalLoading, error: store.planLocalError)
   }
 
-  /// 保存分段控件选中的小时范围，立即触发小时图和本机统计刷新。
+  /// 保存分段控件选中的小时范围，立即触发小时图刷新。
   @objc private func hourlyRangeChanged() {
     let ranges = AgentPlanHourlyRange.allCases
     guard ranges.indices.contains(hourlyRangeControl.selectedSegment) else { return }
     store?.planHourlyRange = ranges[hourlyRangeControl.selectedSegment]
   }
 
-  /// 保存分段控件选中的天数范围，立即触发日用量图和本机统计刷新。
+  /// 保存分段控件选中的天数范围，立即触发日用量图刷新。
   @objc private func dailyRangeChanged() {
     let ranges = AgentPlanDailyRange.allCases
     guard ranges.indices.contains(dailyRangeControl.selectedSegment) else { return }
