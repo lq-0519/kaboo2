@@ -122,6 +122,15 @@ enum AgentPlanHourlyRange: Int, CaseIterable {
     }
   }
 
+  /// 弹窗顶部分段选择器中的紧凑名称。
+  var controlTitle: String {
+    switch self {
+    case .tenHours: return "10小时"
+    case .day: return "24小时"
+    case .week: return "7天"
+    }
+  }
+
   /// 弹窗图表标题中使用的名称。
   var chartTitle: String {
     switch self {
@@ -160,6 +169,9 @@ enum AgentPlanDailyRange: Int, CaseIterable {
 
   /// 设置控件和弹出菜单中的选项名称。
   var optionTitle: String { "最近 \(rawValue) 天" }
+
+  /// 弹窗顶部分段选择器中的紧凑名称。
+  var controlTitle: String { "\(rawValue)天" }
 
   /// 弹窗图表标题中使用的名称。
   var chartTitle: String { "近 \(rawValue) 天用量" }

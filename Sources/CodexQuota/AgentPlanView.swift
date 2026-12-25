@@ -1,21 +1,31 @@
 import AppKit
 
+/// 让非激活面板里的分段选择器首次点击即可切换，不抢走当前应用的键盘焦点。
+private final class PanelSegmentedControl: NSSegmentedControl {
+  /// 直接处理首次鼠标事件，避免需要先点击一次激活面板。
+  override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
 /// 公司套餐区，依次展示小时用量、日用量和本月余额。
 final class AgentPlanView: NSStackView {
   /// 今日总额包含加量包。
   private let today = NSTextField(labelWithString: "")
-  /// 含当前小时的最近 N 个整点用量，置于七天图表上方。
+  /// 含当前小时的最近 N 个整点用量，置于日用量图表上方。
   private let hourlyChart = QuotaUsageChartView(style: .hourlyDollars)
-  /// 点击选择最近小时数，标题同时展示当前范围。
-  private let hourlyRangeButton = PanelActionButton(title: "", target: nil, action: nil)
+  /// 选择最近 10 小时、24 小时或 7 天的小时分段控件。
+  private let hourlyRangeControl = PanelSegmentedControl(
+    labels: AgentPlanHourlyRange.allCases.map(\.controlTitle),
+    trackingMode: .selectOne, target: nil, action: nil)
   /// 默认只标注时区和单位，悬停时替换为对应小时及其金额。
   private let hourlyDetail = NSTextField(labelWithString: "暂无用量数据")
   /// 在日图上方显示当前基础余额折算的工作日日均金额和剩余工作日。
   private let budget = NSTextField(labelWithString: "")
   /// 日用量按北京时间自然日分桶，柱顶依次展示用量和预算差额。
   private let chart = QuotaUsageChartView(style: .dailyDollars)
-  /// 点击选择最近天数，标题同时展示当前范围。
-  private let dailyRangeButton = PanelActionButton(title: "", target: nil, action: nil)
+  /// 选择最近 7 天或 30 天的日用量分段控件。
+  private let dailyRangeControl = PanelSegmentedControl(
+    labels: AgentPlanDailyRange.allCases.map(\.controlTitle),
+    trackingMode: .selectOne, target: nil, action: nil)
   /// 展示月度基础余额与百分比。
   private let remaining = NSTextField(labelWithString: "")
   /// 以剩余比例绘制，和个人额度进度方向保持一致。
@@ -28,7 +38,7 @@ final class AgentPlanView: NSStackView {
   private let status = NSTextField(wrappingLabelWithString: "")
   /// 放在原有席位统计之后，折叠时只保留本机详情和目录的入口。
   let localDetails = AgentPlanLocalDetailsView(frame: .zero)
-  /// 保存共享仓库引用，供两个范围菜单读写当前选择。
+  /// 保存共享仓库引用，供两个范围选择器读写当前选择。
   private weak var store: CodexQuotaStore?
 
   /// frame 是初始边界，最终高度按数据和父弹窗宽度自动计算。
@@ -38,29 +48,29 @@ final class AgentPlanView: NSStackView {
     alignment = .leading
     spacing = 6
     let title = NSTextField(labelWithString: "Agent Plan · 公司")
+    let hourlyTitle = NSTextField(labelWithString: "小时用量")
+    let dailyTitle = NSTextField(labelWithString: "日用量")
     let base = NSTextField(labelWithString: "本月基础额度")
-    for label in [title, today, base, remaining] {
+    for label in [title, hourlyTitle, dailyTitle, today, base, remaining] {
       label.font = .monospacedDigitSystemFont(ofSize: 13, weight: .semibold)
       label.textColor = QuotaPopoverColors.primaryText
     }
-    for button in [hourlyRangeButton, dailyRangeButton] {
-      button.isBordered = false
-      button.font = .monospacedDigitSystemFont(ofSize: 13, weight: .semibold)
-      button.contentTintColor = QuotaPopoverColors.primaryText
-      button.alignment = .left
-      button.refusesFirstResponder = true
-      button.target = self
-    }
-    hourlyRangeButton.action = #selector(showHourlyRangeMenu)
-    hourlyRangeButton.setAccessibilityLabel("切换最近小时数")
-    dailyRangeButton.action = #selector(showDailyRangeMenu)
-    dailyRangeButton.setAccessibilityLabel("切换最近天数")
     title.font = .systemFont(ofSize: 14, weight: .semibold)
     today.textColor = QuotaPopoverColors.accentText
     for label in [hourlyDetail, budget, used, booster, status] {
       label.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
       label.textColor = QuotaPopoverColors.secondaryText
     }
+    for control in [hourlyRangeControl, dailyRangeControl] {
+      control.segmentStyle = .rounded
+      control.controlSize = .small
+      control.refusesFirstResponder = true
+      control.target = self
+    }
+    hourlyRangeControl.action = #selector(hourlyRangeChanged)
+    hourlyRangeControl.setAccessibilityLabel("最近小时数")
+    dailyRangeControl.action = #selector(dailyRangeChanged)
+    dailyRangeControl.setAccessibilityLabel("最近天数")
     budget.toolTip = "建议从北京时间明天起算，只看基础额度：当天没超就先留出当天预算，超出后按当前基础余额平分。"
       + "柱顶差额以 USD 计，按含加量包的总用量比较：绿色 + 表示尚余，红色 − 表示超出。"
     hourlyDetail.alignment = .right
@@ -70,20 +80,22 @@ final class AgentPlanView: NSStackView {
       hourlyDetail.textColor = detail == nil ? QuotaPopoverColors.secondaryText : QuotaPopoverColors.accentText
     }
     let header = NSStackView(views: [title, NSView(), today])
-    let hourlyHeader = NSStackView(views: [hourlyRangeButton, NSView(), hourlyDetail])
+    let hourlyHeader = NSStackView(views: [hourlyTitle, NSView(), hourlyRangeControl])
+    let dailyHeader = NSStackView(views: [dailyTitle, NSView(), dailyRangeControl])
     let amount = NSStackView(views: [base, NSView(), remaining])
     for row in [header, amount] { row.alignment = .firstBaseline }
-    hourlyHeader.alignment = .centerY
+    for row in [hourlyHeader, dailyHeader] { row.alignment = .centerY }
     for item: NSView in [
-      header, hourlyHeader, hourlyChart, dailyRangeButton, budget, chart, amount, progress, used, booster,
-      status,
-      localDetails,
+      header, hourlyHeader, hourlyDetail, hourlyChart, dailyHeader, budget, chart, amount, progress, used, booster,
+      status, localDetails,
     ] {
       addArrangedSubview(item)
       item.widthAnchor.constraint(equalTo: widthAnchor).isActive = true
     }
+    setCustomSpacing(2, after: hourlyHeader)
+    setCustomSpacing(4, after: hourlyDetail)
     setCustomSpacing(12, after: hourlyChart)
-    setCustomSpacing(3, after: dailyRangeButton)
+    setCustomSpacing(3, after: dailyHeader)
     setCustomSpacing(0, after: budget)
     setCustomSpacing(12, after: chart)
     setCustomSpacing(10, after: status)
@@ -106,8 +118,8 @@ final class AgentPlanView: NSStackView {
     today.stringValue = trend?.todayAmount(at: now).map { "今日已用 \(money($0)) USD" } ?? "今日暂无数据"
     let hourlyRange = store.planHourlyRange
     let dailyRange = store.planDailyRange
-    hourlyRangeButton.title = "\(hourlyRange.chartTitle) ▾"
-    dailyRangeButton.title = "\(dailyRange.chartTitle) ▾"
+    hourlyRangeControl.selectedSegment = AgentPlanHourlyRange.allCases.firstIndex(of: hourlyRange) ?? -1
+    dailyRangeControl.selectedSegment = AgentPlanDailyRange.allCases.firstIndex(of: dailyRange) ?? -1
     let hourCount = hourlyRange.hours
     let hours = store.planHourlyUsage?.columns(at: now, hourCount: hourCount) ?? []
     hourlyChart.isHidden = hours.isEmpty
@@ -137,53 +149,17 @@ final class AgentPlanView: NSStackView {
       hourRange: hourlyRange, dayRange: dailyRange)
   }
 
-  /// 弹出小时范围菜单，勾选当前选择并允许切换 10 小时、24 小时或 7 天。
-  @objc private func showHourlyRangeMenu() {
-    guard let store else { return }
-    let menu = NSMenu()
-    menu.autoenablesItems = false
-    for range in AgentPlanHourlyRange.allCases {
-      let item = NSMenuItem(
-        title: range.optionTitle, action: #selector(selectHourlyRange(_:)), keyEquivalent: "")
-      item.target = self
-      item.representedObject = range.rawValue
-      item.state = range == store.planHourlyRange ? .on : .off
-      menu.addItem(item)
-    }
-    menu.popUp(
-      positioning: nil, at: NSPoint(x: 0, y: hourlyRangeButton.bounds.height + 4),
-      in: hourlyRangeButton)
+  /// 保存分段控件选中的小时范围，立即触发小时图和本机统计刷新。
+  @objc private func hourlyRangeChanged() {
+    let ranges = AgentPlanHourlyRange.allCases
+    guard ranges.indices.contains(hourlyRangeControl.selectedSegment) else { return }
+    store?.planHourlyRange = ranges[hourlyRangeControl.selectedSegment]
   }
 
-  /// 弹出日范围菜单，勾选当前选择并允许切换 7 天或 30 天。
-  @objc private func showDailyRangeMenu() {
-    guard let store else { return }
-    let menu = NSMenu()
-    menu.autoenablesItems = false
-    for range in AgentPlanDailyRange.allCases {
-      let item = NSMenuItem(
-        title: range.optionTitle, action: #selector(selectDailyRange(_:)), keyEquivalent: "")
-      item.target = self
-      item.representedObject = range.rawValue
-      item.state = range == store.planDailyRange ? .on : .off
-      menu.addItem(item)
-    }
-    menu.popUp(
-      positioning: nil, at: NSPoint(x: 0, y: dailyRangeButton.bounds.height + 4),
-      in: dailyRangeButton)
-  }
-
-  /// 保存菜单选中的小时范围，立即触发图表和本机统计刷新。
-  /// - Parameter sender: 携带目标小时数 rawValue 的菜单项。
-  @objc private func selectHourlyRange(_ sender: NSMenuItem) {
-    guard let hours = sender.representedObject as? Int else { return }
-    store?.planHourlyRange = AgentPlanHourlyRange.closest(hours: hours)
-  }
-
-  /// 保存菜单选中的天数范围，立即触发日用量图和本机统计刷新。
-  /// - Parameter sender: 携带目标天数 rawValue 的菜单项。
-  @objc private func selectDailyRange(_ sender: NSMenuItem) {
-    guard let days = sender.representedObject as? Int else { return }
-    store?.planDailyRange = AgentPlanDailyRange.closest(days: days)
+  /// 保存分段控件选中的天数范围，立即触发日用量图和本机统计刷新。
+  @objc private func dailyRangeChanged() {
+    let ranges = AgentPlanDailyRange.allCases
+    guard ranges.indices.contains(dailyRangeControl.selectedSegment) else { return }
+    store?.planDailyRange = ranges[dailyRangeControl.selectedSegment]
   }
 }
