@@ -77,6 +77,14 @@ final class CodexQuotaStore {
       onChange?()
     }
   }
+  /// 是否把超预算的今日 USD 金额标红，默认关闭；不影响日图和菜单栏差额的颜色。
+  var planHighlightsOverspend: Bool {
+    get { UserDefaults.standard.bool(forKey: "agentPlan.highlightOverspend") }
+    set {
+      UserDefaults.standard.set(newValue, forKey: "agentPlan.highlightOverspend")
+      onChange?()
+    }
+  }
   /// 员工版查询间隔，初始为一分钟。
   var planInterval: Int {
     get { Self.clampInterval(UserDefaults.standard.object(forKey: "agentPlan.interval") as? Int ?? 60) }

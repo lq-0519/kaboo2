@@ -186,28 +186,37 @@ enum MenuBarQuotaImage {
     return image
   }
 
-  /// 在 22 点高的菜单栏图像内按字形边界居中绘制公司额度；只显示一个单位时将该行垂直居中。
+  /// 在 22 点高的菜单栏图像内绘制公司额度，将有数据的预算差额放在今日 USD 金额正上方。
   /// - Parameters:
   ///   - upper: 单行或双行模式的首行，可以包含今日已用与剩余，查询异常时带警告。
   ///   - lower: 双行模式下另一单位的文本；单行模式时为空。
-  ///   - fontSize: 公司数字的目标字号，双行字形过高时适当缩小以免重叠。
-  ///   - highlightedUsage: 超预算的今日 USD 位于哪一行以及其 UTF-16 字符范围，不包含余额或分隔符。
+  ///   - fontSize: 公司主数字的目标字号，空间不足时适当缩小以免和差额重叠。
+  ///   - usageBudget: 今日 USD 所在行、UTF-16 字符范围及差额样式；为空时不绘制差额。
+  ///   - highlightsUsage: 是否把超预算的今日 USD 金额标红，不改变差额、余额或百分比的颜色。
   ///   - percent: 公司剩余百分比，用于计算动态颜色；为空时其余文字使用系统文字颜色。
   ///   - personalSevenDay: 同时使用个人额度时显示在左侧的个人 7 天剩余比例，为空时不占宽度。
   static func agentPlan(
-    upper: String, lower: String?, fontSize: CGFloat, highlightedUsage: (isUpper: Bool, range: NSRange)?,
+    upper: String, lower: String?, fontSize: CGFloat,
+    usageBudget: (isUpper: Bool, usageRange: NSRange, label: AgentPlanBudgetLabel)?, highlightsUsage: Bool,
     percent: Double?, personalSevenDay: String?
   ) -> NSImage {
     let tint = percent.flatMap(quotaColor)
-    let isTemplate = tint == nil && highlightedUsage == nil
+    let isTemplate = tint == nil && usageBudget == nil
     let neutral = isTemplate
       ? NSColor.black : (NSColor.controlTextColor.usingColorSpace(.sRGB) ?? .controlTextColor)
     let color = tint ?? neutral
-    let topHighlight = highlightedUsage.flatMap { $0.isUpper ? $0.range : nil }
-    let bottomHighlight = highlightedUsage.flatMap { $0.isUpper ? nil : $0.range }
+    let topHighlight = highlightsUsage ? usageBudget.flatMap { $0.isUpper ? $0.usageRange : nil } : nil
+    let bottomHighlight = highlightsUsage ? usageBudget.flatMap { $0.isUpper ? nil : $0.usageRange } : nil
+    let budgetLine = usageBudget.map { budget in
+      let tint = budget.label.color
+      return textLine(budget.label.text, font: AgentPlanBudgetLabel.font, color: tint.usingColorSpace(.sRGB) ?? tint)
+    }
+    let budgetBounds = budgetLine.map { glyphBounds(of: $0) } ?? .zero
+    let budgetHeight = budgetLine == nil ? 0 : ceil(budgetBounds.height) + 1
+    let mainHeight = 22 - budgetHeight
 
     /// 按字号生成两行带局部颜色的字形，供测量与最终绘制复用。
-    /// - Parameter size: 当前尝试的字号，必要时按 22 点画布高度缩小。
+    /// - Parameter size: 当前尝试的字号，必要时按扣除差额行后的高度缩小。
     func makeLines(size: CGFloat) -> (CTLine, CTLine?) {
       let font = NSFont.monospacedDigitSystemFont(ofSize: size, weight: .medium)
       return (
@@ -219,11 +228,24 @@ enum MenuBarQuotaImage {
     let requested = makeLines(size: fontSize)
     let glyphHeight = glyphBounds(of: requested.0).height
       + (requested.1.map { glyphBounds(of: $0).height } ?? 0)
-    let (top, bottom) = glyphHeight > 20 ? makeLines(size: fontSize * 20 / glyphHeight) : requested
+    let maxGlyphHeight = mainHeight - 2
+    let (top, bottom) = glyphHeight > maxGlyphHeight
+      ? makeLines(size: fontSize * maxGlyphHeight / glyphHeight) : requested
     let topBounds = glyphBounds(of: top)
     let bottomBounds = bottom.map { glyphBounds(of: $0) } ?? .zero
     let planWidth = ceil(max(topBounds.width, bottomBounds.width))
-    let bottomHeight = bottom == nil ? 0 : min(max(11, bottomBounds.height + 1), 21 - topBounds.height)
+    let bottomHeight = bottom == nil ? 0
+      : min(max(mainHeight / 2, bottomBounds.height + 1), mainHeight - 1 - topBounds.height)
+    let budgetOnTop = usageBudget?.isUpper ?? true
+    let budgetCenter = usageBudget.map { budget in
+      let line = budget.isUpper ? top : (bottom ?? top)
+      let bounds = budget.isUpper ? topBounds : bottomBounds
+      let start = CTLineGetOffsetForStringIndex(line, budget.usageRange.location, nil)
+      let end = CTLineGetOffsetForStringIndex(line, NSMaxRange(budget.usageRange), nil)
+      return (planWidth - bounds.width) / 2 - bounds.minX + (start + end) / 2
+    }
+    let beforePlan = budgetCenter.map { max(0, ceil(budgetBounds.width / 2 - $0)) } ?? 0
+    let afterPlan = budgetCenter.map { max(0, ceil($0 + budgetBounds.width / 2 - planWidth)) } ?? 0
     let personal = personalSevenDay.map { value in
       let personalFont = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
       let title = textLine(value, font: personalFont, color: neutral)
@@ -231,8 +253,8 @@ enum MenuBarQuotaImage {
       let width = ceil(max(glyphBounds(of: title).width, glyphBounds(of: caption).width))
       return (title: title, caption: caption, width: width)
     }
-    let planOrigin = personal.map { $0.width + 4 } ?? 0
-    let imageSize = NSSize(width: planOrigin + planWidth, height: 22)
+    let planOrigin = (personal.map { $0.width + 4 } ?? 0) + beforePlan
+    let imageSize = NSSize(width: planOrigin + planWidth + afterPlan, height: 22)
     let image = NSImage(size: imageSize, flipped: false) { _ in
       guard let context = NSGraphicsContext.current?.cgContext else { return false }
       context.saveGState()
@@ -245,10 +267,16 @@ enum MenuBarQuotaImage {
           width: personal.width, regionMinY: 0, regionHeight: 11, in: context)
       }
       draw(top, bounds: topBounds, origin: planOrigin, width: planWidth,
-        regionMinY: bottomHeight, regionHeight: 22 - bottomHeight, in: context)
+        regionMinY: bottomHeight + (budgetOnTop ? 0 : budgetHeight), regionHeight: mainHeight - bottomHeight,
+        in: context)
       if let bottom {
         draw(bottom, bounds: bottomBounds, origin: planOrigin, width: planWidth,
           regionMinY: 0, regionHeight: bottomHeight, in: context)
+      }
+      if let budgetLine, let budgetCenter {
+        draw(budgetLine, bounds: budgetBounds, origin: planOrigin + budgetCenter - budgetBounds.width / 2,
+          width: budgetBounds.width, regionMinY: budgetOnTop ? mainHeight : bottomHeight,
+          regionHeight: budgetHeight, in: context)
       }
       return true
     }

@@ -353,12 +353,9 @@ final class QuotaUsageChartView: NSView {
           alignedAt: NSPoint(x: x, y: valueY)
         )
         if style == .dailyDollars, let difference = column.budgetDifference {
-          let magnitude = abs(difference)
-          let amount = magnitude >= 1_000 ? valueText(magnitude) : AgentPlanBalance.dollars(magnitude)
-          let differenceFont = NSFont.monospacedDigitSystemFont(ofSize: 9, weight: .semibold)
+          let differenceLabel = AgentPlanBudgetLabel(difference: difference)
           drawText(
-            (difference < 0 ? "−" : "+") + amount, font: differenceFont,
-            color: difference < 0 ? QuotaPopoverColors.overBudget : QuotaPopoverColors.withinBudget,
+            differenceLabel.text, font: AgentPlanBudgetLabel.font, color: differenceLabel.color,
             alignedAt: NSPoint(x: x, y: valueY + Self.budgetLabelSpacing)
           )
         }

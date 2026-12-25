@@ -152,11 +152,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       let usageSeparator = "\u{2004}/\u{2004}"
       let dollarRow = (
         title: showsTodayUsage ? "\(todayDollars)\(usageSeparator)\(dollars)" : dollars,
-        remaining: dollars, used: todayDollars, highlightsUsage: (today?.budgetDifference ?? 0) < 0)
+        remaining: dollars, used: todayDollars, showsDollarUsage: showsTodayUsage)
       let percentRow = (
         title: showsTodayUsage ? "\(todayPercentage)\(usageSeparator)\(percentage)" : percentage,
-        remaining: percentage, used: todayPercentage, highlightsUsage: false)
-      let rows: [(title: String, remaining: String, used: String, highlightsUsage: Bool)]
+        remaining: percentage, used: todayPercentage, showsDollarUsage: false)
+      let rows: [(title: String, remaining: String, used: String, showsDollarUsage: Bool)]
       switch store.planMenuBarUnit {
       case .both: rows = store.planPercentFirst ? [percentRow, dollarRow] : [dollarRow, percentRow]
       case .usd: rows = [dollarRow]
@@ -165,24 +165,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       let warning = store.planError == nil ? "" : "⚠ "
       let upper = warning + rows[0].title
       let lower = rows.dropFirst().first?.title
-      let highlightedUsage = rows.firstIndex { $0.highlightsUsage }.map { index in
-        (
-          isUpper: index == 0,
-          range: NSRange(location: index == 0 ? warning.utf16.count : 0, length: todayDollars.utf16.count)
+      let usageBudget: (isUpper: Bool, usageRange: NSRange, label: AgentPlanBudgetLabel)?
+      if let index = rows.firstIndex(where: { $0.showsDollarUsage }), let difference = today?.budgetDifference {
+        usageBudget = (
+          index == 0,
+          NSRange(location: index == 0 ? warning.utf16.count : 0, length: todayDollars.utf16.count),
+          AgentPlanBudgetLabel(difference: difference)
         )
+      } else {
+        usageBudget = nil
       }
+      let highlightsUsage = store.planHighlightsOverspend && (usageBudget?.label.difference ?? 0) < 0
       let fontSize = store.planMenuBarFontSize ?? (lower == nil ? 13 : 11.5)
       let personal = provider.activity.personal && provider.activity.plan ? sevenDayTitle : nil
       let color = store.menuBarDynamicColorsEnabled ? balance?.window.remainingPercent : nil
       let key = [
         "AP", upper, lower ?? "", personal ?? "", String(color ?? -1), String(fontSize),
-        highlightedUsage.map { "\($0.isUpper):\($0.range.location):\($0.range.length)" } ?? "",
+        usageBudget.map { "\($0.isUpper):\($0.usageRange.location):\($0.usageRange.length):\($0.label.text)" } ?? "",
+        String(highlightsUsage),
         button.effectiveAppearance.name.rawValue,
       ].joined(separator: "|")
       if key != lastStatusPresentationKey {
         button.effectiveAppearance.performAsCurrentDrawingAppearance {
           let image = MenuBarQuotaImage.agentPlan(
-            upper: upper, lower: lower, fontSize: CGFloat(fontSize), highlightedUsage: highlightedUsage,
+            upper: upper, lower: lower, fontSize: CGFloat(fontSize), usageBudget: usageBudget,
+            highlightsUsage: highlightsUsage,
             percent: color, personalSevenDay: personal)
           button.title = ""
           button.image = image
@@ -192,9 +199,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       }
       let remainingHint = rows.map { $0.remaining }.joined(separator: " · ")
       let usedHint = rows.map { $0.used }.joined(separator: " · ")
+      let budgetHint = usageBudget.map { budget in
+        let difference = budget.label.difference
+        if difference == 0 { return "今日用量与预算持平" }
+        return "今日\(difference < 0 ? "超出预算" : "预算还剩") \(AgentPlanBalance.dollars(abs(difference))) USD"
+      } ?? ""
       let hint = [provider.summary, provider.message, "个人 7 天剩余 \(sevenDayTitle)",
         balance == nil ? "Agent Plan 暂无数据" : "Agent Plan 剩余 \(remainingHint)",
         showsTodayUsage ? "今日已用（北京时间）\(usedHint)" : "",
+        budgetHint,
         store.planError ?? "",
       ].filter { !$0.isEmpty }.joined(separator: "\n")
       button.toolTip = hint

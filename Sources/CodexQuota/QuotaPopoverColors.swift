@@ -48,3 +48,25 @@ enum QuotaPopoverColors {
     }
   }
 }
+
+/// 复用日图和菜单栏的预算差额文案、字号与颜色。
+struct AgentPlanBudgetLabel {
+  /// 固定预算减去实际用量的美元金额，负数表示已经超出。
+  let difference: Double
+
+  /// 两处统一使用 9 磅半粗等宽数字，避免差额盖过实际用量。
+  static let font = NSFont.monospacedDigitSystemFont(ofSize: 9, weight: .semibold)
+
+  /// 带正负号的紧凑美元差额，千元以上简写为 k。
+  var text: String {
+    let magnitude = abs(difference)
+    let amount = magnitude >= 1_000 ? String(format: "%.1fk", magnitude / 1_000)
+      : AgentPlanBalance.dollars(magnitude)
+    return (difference < 0 ? "−" : "+") + amount
+  }
+
+  /// 与日图一致，红色表示超预算，绿色表示未超。
+  var color: NSColor {
+    difference < 0 ? QuotaPopoverColors.overBudget : QuotaPopoverColors.withinBudget
+  }
+}
