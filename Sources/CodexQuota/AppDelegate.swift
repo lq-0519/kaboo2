@@ -149,58 +149,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       let todayPercentage = balance.flatMap { balance in
         todayAmount.map { AgentPlanBalance.percentage($0 / balance.total * 100) }
       } ?? "—"
-      let usageSeparator = "\u{2004}/\u{2004}"
-      let dollarRow = (
-        title: showsTodayUsage ? "\(todayDollars)\(usageSeparator)\(dollars)" : dollars,
-        remaining: dollars, used: todayDollars, showsDollarUsage: showsTodayUsage)
-      let percentRow = (
-        title: showsTodayUsage ? "\(todayPercentage)\(usageSeparator)\(percentage)" : percentage,
-        remaining: percentage, used: todayPercentage, showsDollarUsage: false)
-      let rows: [(title: String, remaining: String, used: String, showsDollarUsage: Bool)]
-      switch store.planMenuBarUnit {
+      let unit = store.planMenuBarUnit
+      let budgetLabel = (unit == .percentage ? nil : today?.budgetDifference)
+        .map { AgentPlanBudgetLabel(difference: $0) }
+      let dollarRow = MenuBarQuotaImage.AgentPlanRow(
+        remaining: dollars, used: showsTodayUsage ? todayDollars : nil, isUSD: true, budget: budgetLabel)
+      let percentRow = MenuBarQuotaImage.AgentPlanRow(
+        remaining: percentage, used: showsTodayUsage ? todayPercentage : nil, isUSD: false, budget: nil)
+      let rows: [MenuBarQuotaImage.AgentPlanRow]
+      switch unit {
       case .both: rows = store.planPercentFirst ? [percentRow, dollarRow] : [dollarRow, percentRow]
       case .usd: rows = [dollarRow]
       case .percentage: rows = [percentRow]
       }
-      let warning = store.planError == nil ? "" : "⚠ "
-      let upper = warning + rows[0].title
-      let lower = rows.dropFirst().first?.title
-      let usageBudget: (isUpper: Bool, usageRange: NSRange, label: AgentPlanBudgetLabel)?
-      if let index = rows.firstIndex(where: { $0.showsDollarUsage }), let difference = today?.budgetDifference {
-        usageBudget = (
-          index == 0,
-          NSRange(location: index == 0 ? warning.utf16.count : 0, length: todayDollars.utf16.count),
-          AgentPlanBudgetLabel(difference: difference)
-        )
-      } else {
-        usageBudget = nil
-      }
-      let highlightsUsage = store.planHighlightsOverspend && (usageBudget?.label.difference ?? 0) < 0
-      let fontSize = store.planMenuBarFontSize ?? (lower == nil ? 13 : 11.5)
+      let showsWarning = store.planError != nil
+      let highlightsUsage = store.planHighlightsOverspend && (budgetLabel?.difference ?? 0) < 0
+      let fontSize = store.planMenuBarFontSize ?? (rows.count == 1 ? 13 : 11.5)
       let personal = provider.activity.personal && provider.activity.plan ? sevenDayTitle : nil
       let color = store.menuBarDynamicColorsEnabled ? balance?.window.remainingPercent : nil
       let key = [
-        "AP", upper, lower ?? "", personal ?? "", String(color ?? -1), String(fontSize),
-        usageBudget.map { "\($0.isUpper):\($0.usageRange.location):\($0.usageRange.length):\($0.label.text)" } ?? "",
-        String(highlightsUsage),
+        "AP", personal ?? "", String(color ?? -1), String(fontSize), String(showsWarning), String(highlightsUsage),
         button.effectiveAppearance.name.rawValue,
-      ].joined(separator: "|")
-      if key != lastStatusPresentationKey {
+      ] + rows.flatMap { [String($0.isUSD), $0.remaining, $0.used ?? "", $0.budget?.text ?? ""] }
+      let presentationKey = key.joined(separator: "|")
+      if presentationKey != lastStatusPresentationKey {
         button.effectiveAppearance.performAsCurrentDrawingAppearance {
           let image = MenuBarQuotaImage.agentPlan(
-            upper: upper, lower: lower, fontSize: CGFloat(fontSize), usageBudget: usageBudget,
+            rows: rows, fontSize: CGFloat(fontSize), showsWarning: showsWarning,
             highlightsUsage: highlightsUsage,
             percent: color, personalSevenDay: personal)
           button.title = ""
           button.image = image
           statusItem.length = image.size.width
         }
-        lastStatusPresentationKey = key
+        lastStatusPresentationKey = presentationKey
       }
       let remainingHint = rows.map { $0.remaining }.joined(separator: " · ")
-      let usedHint = rows.map { $0.used }.joined(separator: " · ")
-      let budgetHint = usageBudget.map { budget in
-        let difference = budget.label.difference
+      let usedHint = rows.compactMap { $0.used }.joined(separator: " · ")
+      let budgetHint = budgetLabel.map { budget in
+        let difference = budget.difference
         if difference == 0 { return "今日用量与预算持平" }
         return "今日\(difference < 0 ? "超出预算" : "预算还剩") \(AgentPlanBalance.dollars(abs(difference))) USD"
       } ?? ""

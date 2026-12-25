@@ -186,66 +186,66 @@ enum MenuBarQuotaImage {
     return image
   }
 
-  /// 在 22 点高的菜单栏图像内绘制公司额度，将有数据的预算差额放在今日 USD 金额正上方。
+  /// 一个单位下的公司额度文本；USD 和百分比各占一行，顺序由调用方决定。
+  struct AgentPlanRow {
+    /// 已按该单位格式化的月度余额。
+    let remaining: String
+    /// 已按该单位格式化的今日用量；不显示今日用量时为空。
+    let used: String?
+    /// 这一行是否是 USD；有今日美元用量时启用两组独立排版。
+    let isUSD: Bool
+    /// 今日 USD 上方的预算差额；无数据或百分比行为空。
+    let budget: AgentPlanBudgetLabel?
+  }
+
+  /// 左侧今日用量与右侧斜杠和余额分别垂直居中，差额只叠在左侧的 USD 金额上方。
   /// - Parameters:
-  ///   - upper: 单行或双行模式的首行，可以包含今日已用与剩余，查询异常时带警告。
-  ///   - lower: 双行模式下另一单位的文本；单行模式时为空。
-  ///   - fontSize: 公司主数字的目标字号，空间不足时适当缩小以免和差额重叠。
-  ///   - usageBudget: 今日 USD 所在行、UTF-16 字符范围及差额样式；为空时不绘制差额。
-  ///   - highlightsUsage: 是否把超预算的今日 USD 金额标红，不改变差额、余额或百分比的颜色。
+  ///   - rows: 按设置顺序从上到下排列的一行或两行额度。
+  ///   - fontSize: 余额的目标字号；分组时左侧用较小字号，各自按可用高度调整。
+  ///   - showsWarning: 查询异常时显示警告符号，分组时放在左侧，不挤占差额所在的列。
+  ///   - highlightsUsage: 是否把超预算的今日 USD 标红，不改变差额或余额的颜色。
   ///   - percent: 公司剩余百分比，用于计算动态颜色；为空时其余文字使用系统文字颜色。
   ///   - personalSevenDay: 同时使用个人额度时显示在左侧的个人 7 天剩余比例，为空时不占宽度。
   static func agentPlan(
-    upper: String, lower: String?, fontSize: CGFloat,
-    usageBudget: (isUpper: Bool, usageRange: NSRange, label: AgentPlanBudgetLabel)?, highlightsUsage: Bool,
+    rows: [AgentPlanRow], fontSize: CGFloat, showsWarning: Bool, highlightsUsage: Bool,
     percent: Double?, personalSevenDay: String?
   ) -> NSImage {
     let tint = percent.flatMap(quotaColor)
-    let isTemplate = tint == nil && usageBudget == nil
+    let budgetIndex = rows.firstIndex { $0.budget != nil }
+    let isTemplate = tint == nil && budgetIndex == nil
     let neutral = isTemplate
       ? NSColor.black : (NSColor.controlTextColor.usingColorSpace(.sRGB) ?? .controlTextColor)
     let color = tint ?? neutral
-    let topHighlight = highlightsUsage ? usageBudget.flatMap { $0.isUpper ? $0.usageRange : nil } : nil
-    let bottomHighlight = highlightsUsage ? usageBudget.flatMap { $0.isUpper ? nil : $0.usageRange } : nil
-    let budgetLine = usageBudget.map { budget in
-      let tint = budget.label.color
-      return textLine(budget.label.text, font: AgentPlanBudgetLabel.font, color: tint.usingColorSpace(.sRGB) ?? tint)
+    let separatesUsage = rows.contains { $0.isUSD && $0.used != nil }
+    let budgetLine = budgetIndex.flatMap { rows[$0].budget }.map { budget in
+      textLine(budget.text, font: AgentPlanBudgetLabel.font, color: budget.color.usingColorSpace(.sRGB) ?? budget.color)
     }
-    let budgetBounds = budgetLine.map { glyphBounds(of: $0) } ?? .zero
-    let budgetHeight = budgetLine == nil ? 0 : ceil(budgetBounds.height) + 1
-    let mainHeight = 22 - budgetHeight
-
-    /// 按字号生成两行带局部颜色的字形，供测量与最终绘制复用。
-    /// - Parameter size: 当前尝试的字号，必要时按扣除差额行后的高度缩小。
-    func makeLines(size: CGFloat) -> (CTLine, CTLine?) {
-      let font = NSFont.monospacedDigitSystemFont(ofSize: size, weight: .medium)
-      return (
-        textLine(upper, font: font, color: color, redRange: topHighlight),
-        lower.map { textLine($0, font: font, color: color, redRange: bottomHighlight) }
-      )
+    let red = NSColor.systemRed.usingColorSpace(.sRGB) ?? .systemRed
+    var usageLines: [CTLine] = []
+    if separatesUsage {
+      usageLines = fittedPlanLines(size: fontSize * 0.84, fixedLine: budgetLine) { font in
+        rows.map { row in
+          let marked = highlightsUsage && (row.budget?.difference ?? 0) < 0
+          return textLine(row.used ?? "—", font: font, color: marked ? red : color)
+        }
+      }
+      if let budgetIndex, let budgetLine { usageLines.insert(budgetLine, at: budgetIndex) }
     }
-
-    let requested = makeLines(size: fontSize)
-    let glyphHeight = glyphBounds(of: requested.0).height
-      + (requested.1.map { glyphBounds(of: $0).height } ?? 0)
-    let maxGlyphHeight = mainHeight - 2
-    let (top, bottom) = glyphHeight > maxGlyphHeight
-      ? makeLines(size: fontSize * maxGlyphHeight / glyphHeight) : requested
-    let topBounds = glyphBounds(of: top)
-    let bottomBounds = bottom.map { glyphBounds(of: $0) } ?? .zero
-    let planWidth = ceil(max(topBounds.width, bottomBounds.width))
-    let bottomHeight = bottom == nil ? 0
-      : min(max(mainHeight / 2, bottomBounds.height + 1), mainHeight - 1 - topBounds.height)
-    let budgetOnTop = usageBudget?.isUpper ?? true
-    let budgetCenter = usageBudget.map { budget in
-      let line = budget.isUpper ? top : (bottom ?? top)
-      let bounds = budget.isUpper ? topBounds : bottomBounds
-      let start = CTLineGetOffsetForStringIndex(line, budget.usageRange.location, nil)
-      let end = CTLineGetOffsetForStringIndex(line, NSMaxRange(budget.usageRange), nil)
-      return (planWidth - bounds.width) / 2 - bounds.minX + (start + end) / 2
+    let balanceLines = fittedPlanLines(size: fontSize) { font in
+      rows.enumerated().map { index, row in
+        if separatesUsage {
+          return textLine("/\u{2004}\(row.remaining)", font: font, color: color)
+        }
+        let value = row.used.map { "\($0)\u{2004}/\u{2004}\(row.remaining)" } ?? row.remaining
+        let warning = index == 0 && showsWarning ? "⚠ " : ""
+        return textLine(warning + value, font: font, color: color)
+      }
     }
-    let beforePlan = budgetCenter.map { max(0, ceil(budgetBounds.width / 2 - $0)) } ?? 0
-    let afterPlan = budgetCenter.map { max(0, ceil($0 + budgetBounds.width / 2 - planWidth)) } ?? 0
+    let warning = separatesUsage && showsWarning
+      ? textLine("⚠", font: .systemFont(ofSize: 10, weight: .medium), color: color) : nil
+    let warningWidth = warning.map { ceil(glyphBounds(of: $0).width) } ?? 0
+    let usageWidth = ceil(usageLines.map { glyphBounds(of: $0).width }.max() ?? 0)
+    let balanceWidth = ceil(balanceLines.map { glyphBounds(of: $0).width }.max() ?? 0)
     let personal = personalSevenDay.map { value in
       let personalFont = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
       let title = textLine(value, font: personalFont, color: neutral)
@@ -253,8 +253,10 @@ enum MenuBarQuotaImage {
       let width = ceil(max(glyphBounds(of: title).width, glyphBounds(of: caption).width))
       return (title: title, caption: caption, width: width)
     }
-    let planOrigin = (personal.map { $0.width + 4 } ?? 0) + beforePlan
-    let imageSize = NSSize(width: planOrigin + planWidth + afterPlan, height: 22)
+    let planOrigin = personal.map { $0.width + 4 } ?? 0
+    let usageOrigin = planOrigin + (warning == nil ? 0 : warningWidth + 2)
+    let balanceOrigin = usageOrigin + (separatesUsage ? usageWidth + 3 : 0)
+    let imageSize = NSSize(width: max(1, balanceOrigin + balanceWidth), height: 22)
     let image = NSImage(size: imageSize, flipped: false) { _ in
       guard let context = NSGraphicsContext.current?.cgContext else { return false }
       context.saveGState()
@@ -266,39 +268,66 @@ enum MenuBarQuotaImage {
         draw(personal.caption, bounds: glyphBounds(of: personal.caption), origin: 0,
           width: personal.width, regionMinY: 0, regionHeight: 11, in: context)
       }
-      draw(top, bounds: topBounds, origin: planOrigin, width: planWidth,
-        regionMinY: bottomHeight + (budgetOnTop ? 0 : budgetHeight), regionHeight: mainHeight - bottomHeight,
-        in: context)
-      if let bottom {
-        draw(bottom, bounds: bottomBounds, origin: planOrigin, width: planWidth,
-          regionMinY: 0, regionHeight: bottomHeight, in: context)
+      if let warning {
+        draw(warning, bounds: glyphBounds(of: warning), origin: planOrigin, width: warningWidth,
+          regionMinY: 0, regionHeight: 22, in: context)
       }
-      if let budgetLine, let budgetCenter {
-        draw(budgetLine, bounds: budgetBounds, origin: planOrigin + budgetCenter - budgetBounds.width / 2,
-          width: budgetBounds.width, regionMinY: budgetOnTop ? mainHeight : bottomHeight,
-          regionHeight: budgetHeight, in: context)
-      }
+      drawPlanStack(usageLines, origin: usageOrigin, width: usageWidth, leftAligned: false, in: context)
+      drawPlanStack(balanceLines, origin: balanceOrigin, width: balanceWidth, leftAligned: separatesUsage, in: context)
       return true
     }
     image.isTemplate = isTemplate
     return image
   }
 
-  /// 创建用于精确测量和绘制的 Core Text 行，需要时只将超预算金额的字符标红。
+  /// 公司菜单栏组内相邻两行的字形间距，用于测量与绘制。
+  private static let planLineSpacing: CGFloat = 1
+
+  /// 独立适配一组文字在菜单栏内的高度，保持预算差额的固定字号，只缩小其他行。
+  /// - Parameters:
+  ///   - size: 主数字期望的字号。
+  ///   - fixedLine: 不随主数字缩小的差额行；尚未插入返回值，但占用组内高度。
+  ///   - makeLines: 用指定字号的字体创建一组主数字文本。
+  private static func fittedPlanLines(
+    size: CGFloat, fixedLine: CTLine? = nil, makeLines: (NSFont) -> [CTLine]
+  ) -> [CTLine] {
+    let requested = makeLines(.monospacedDigitSystemFont(ofSize: size, weight: .medium))
+    let glyphHeight = requested.reduce(CGFloat.zero) { $0 + glyphBounds(of: $1).height }
+    let fixedHeight = fixedLine.map { glyphBounds(of: $0).height + planLineSpacing } ?? 0
+    let available = 20 - fixedHeight - CGFloat(max(0, requested.count - 1)) * planLineSpacing
+    guard glyphHeight > available else { return requested }
+    return makeLines(.monospacedDigitSystemFont(ofSize: size * available / glyphHeight, weight: .medium))
+  }
+
+  /// 将单组的实际字形作为整体垂直居中，不受另一组的字号或行数影响。
+  /// - Parameters:
+  ///   - lines: 按从上到下顺序排列的文本。
+  ///   - origin: 该组在图像中的水平起点。
+  ///   - width: 分配给该组的宽度。
+  ///   - leftAligned: 为真时让右组的斜杠对齐，否则逐行水平居中。
+  ///   - context: 绘制菜单栏图像的 Core Graphics 上下文。
+  private static func drawPlanStack(
+    _ lines: [CTLine], origin: CGFloat, width: CGFloat, leftAligned: Bool, in context: CGContext
+  ) {
+    guard !lines.isEmpty else { return }
+    let bounds = lines.map { glyphBounds(of: $0) }
+    let height = bounds.reduce(CGFloat.zero) { $0 + $1.height } + CGFloat(lines.count - 1) * planLineSpacing
+    var top = (22 + height) / 2
+    for (line, rect) in zip(lines, bounds) {
+      top -= rect.height
+      draw(line, bounds: rect, origin: origin, width: leftAligned ? rect.width : width,
+        regionMinY: top, regionHeight: rect.height, in: context)
+      top -= planLineSpacing
+    }
+  }
+
+  /// 创建单色 Core Text 行，用实际字形测量宽高后再绘制。
   /// - Parameters:
   ///   - text: 要绘制的完整文本。
   ///   - font: 整行共用的字形和字号。
-  ///   - color: 未被标红的文字颜色。
-  ///   - redRange: 今日超预算金额的 UTF-16 范围，空值不改变颜色。
-  private static func textLine(_ text: String, font: NSFont, color: NSColor, redRange: NSRange? = nil)
-    -> CTLine
-  {
-    let line = NSMutableAttributedString(string: text, attributes: [.font: font, .foregroundColor: color])
-    if let redRange {
-      let red = NSColor.systemRed.usingColorSpace(.sRGB) ?? .systemRed
-      line.addAttribute(.foregroundColor, value: red, range: redRange)
-    }
-    return CTLineCreateWithAttributedString(line)
+  ///   - color: 整行使用的文字颜色。
+  private static func textLine(_ text: String, font: NSFont, color: NSColor) -> CTLine {
+    CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: color]))
   }
 
   /// Returns actual glyph-path bounds so each column tracks visible ink instead of character count.
