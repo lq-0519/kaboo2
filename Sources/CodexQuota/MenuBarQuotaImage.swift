@@ -201,13 +201,14 @@ enum MenuBarQuotaImage {
   /// 左侧今日用量与右侧斜杠和余额分别垂直居中，差额只叠在左侧的 USD 金额上方。
   /// - Parameters:
   ///   - rows: 按设置顺序从上到下排列的一行或两行额度。
-  ///   - fontSize: 余额的目标字号；分组时左侧用较小字号，各自按可用高度调整。
+  ///   - fontSize: 余额和百分比的目标字号，分组时左侧百分比仍用略小的字号。
+  ///   - todayUSDFontSize: 左侧今日已用 USD 的独立目标字号，空间不足时只缩小该行。
   ///   - showsWarning: 查询异常时显示警告符号，分组时放在左侧，不挤占差额所在的列。
   ///   - highlightsUsage: 是否把超预算的今日 USD 标红，不改变差额或余额的颜色。
   ///   - percent: 公司剩余百分比，用于计算动态颜色；为空时其余文字使用系统文字颜色。
   ///   - personalSevenDay: 同时使用个人额度时显示在左侧的个人 7 天剩余比例，为空时不占宽度。
   static func agentPlan(
-    rows: [AgentPlanRow], fontSize: CGFloat, showsWarning: Bool, highlightsUsage: Bool,
+    rows: [AgentPlanRow], fontSize: CGFloat, todayUSDFontSize: CGFloat, showsWarning: Bool, highlightsUsage: Bool,
     percent: Double?, personalSevenDay: String?
   ) -> NSImage {
     let tint = percent.flatMap(quotaColor)
@@ -223,10 +224,13 @@ enum MenuBarQuotaImage {
     let red = NSColor.systemRed.usingColorSpace(.sRGB) ?? .systemRed
     var usageLines: [CTLine] = []
     if separatesUsage {
-      usageLines = fittedPlanLines(size: fontSize * 0.84, fixedLine: budgetLine) { font in
-        rows.map { row in
-          let marked = highlightsUsage && (row.budget?.difference ?? 0) < 0
-          return textLine(row.used ?? "—", font: font, color: marked ? red : color)
+      let budgetHeight = budgetLine.map { glyphBounds(of: $0).height + planLineSpacing } ?? 0
+      let usageLineHeight = (20 - budgetHeight - CGFloat(rows.count - 1) * planLineSpacing) / CGFloat(rows.count)
+      usageLines = rows.flatMap { row in
+        let size = row.isUSD ? todayUSDFontSize : fontSize * 0.84
+        let marked = highlightsUsage && (row.budget?.difference ?? 0) < 0
+        return fittedPlanLines(size: size, maximumHeight: usageLineHeight) { font in
+          [textLine(row.used ?? "—", font: font, color: marked ? red : color)]
         }
       }
       if let budgetIndex, let budgetLine { usageLines.insert(budgetLine, at: budgetIndex) }
@@ -283,18 +287,17 @@ enum MenuBarQuotaImage {
   /// 公司菜单栏组内相邻两行的字形间距，用于测量与绘制。
   private static let planLineSpacing: CGFloat = 1
 
-  /// 独立适配一组文字在菜单栏内的高度，保持预算差额的固定字号，只缩小其他行。
+  /// 按可用高度缩放一组同字号的文字，不改变其他文字组。
   /// - Parameters:
   ///   - size: 主数字期望的字号。
-  ///   - fixedLine: 不随主数字缩小的差额行；尚未插入返回值，但占用组内高度。
+  ///   - maximumHeight: 文字组可用高度，默认保留菜单栏上下各 1 点。
   ///   - makeLines: 用指定字号的字体创建一组主数字文本。
   private static func fittedPlanLines(
-    size: CGFloat, fixedLine: CTLine? = nil, makeLines: (NSFont) -> [CTLine]
+    size: CGFloat, maximumHeight: CGFloat = 20, makeLines: (NSFont) -> [CTLine]
   ) -> [CTLine] {
     let requested = makeLines(.monospacedDigitSystemFont(ofSize: size, weight: .medium))
     let glyphHeight = requested.reduce(CGFloat.zero) { $0 + glyphBounds(of: $1).height }
-    let fixedHeight = fixedLine.map { glyphBounds(of: $0).height + planLineSpacing } ?? 0
-    let available = 20 - fixedHeight - CGFloat(max(0, requested.count - 1)) * planLineSpacing
+    let available = maximumHeight - CGFloat(max(0, requested.count - 1)) * planLineSpacing
     guard glyphHeight > available else { return requested }
     return makeLines(.monospacedDigitSystemFont(ofSize: size * available / glyphHeight, weight: .medium))
   }

@@ -164,18 +164,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       }
       let showsWarning = store.planError != nil
       let highlightsUsage = store.planHighlightsOverspend && (budgetLabel?.difference ?? 0) < 0
-      let fontSize = store.planMenuBarFontSize ?? (rows.count == 1 ? 13 : 11.5)
+      let defaultFontSize = rows.count == 1 ? 13.0 : 11.5
+      let fontSize = store.planMenuBarFontSize ?? defaultFontSize
+      let todayUSDFontSize = store.planTodayUSDFontSize ?? (defaultFontSize * 0.84)
       let personal = provider.activity.personal && provider.activity.plan ? sevenDayTitle : nil
       let color = store.menuBarDynamicColorsEnabled ? balance?.window.remainingPercent : nil
       let key = [
-        "AP", personal ?? "", String(color ?? -1), String(fontSize), String(showsWarning), String(highlightsUsage),
+        "AP", personal ?? "", String(color ?? -1), String(fontSize), String(todayUSDFontSize),
+        String(showsWarning), String(highlightsUsage),
         button.effectiveAppearance.name.rawValue,
       ] + rows.flatMap { [String($0.isUSD), $0.remaining, $0.used ?? "", $0.budget?.text ?? ""] }
       let presentationKey = key.joined(separator: "|")
       if presentationKey != lastStatusPresentationKey {
         button.effectiveAppearance.performAsCurrentDrawingAppearance {
           let image = MenuBarQuotaImage.agentPlan(
-            rows: rows, fontSize: CGFloat(fontSize), showsWarning: showsWarning,
+            rows: rows, fontSize: CGFloat(fontSize), todayUSDFontSize: CGFloat(todayUSDFontSize),
+            showsWarning: showsWarning,
             highlightsUsage: highlightsUsage,
             percent: color, personalSevenDay: personal)
           button.title = ""
