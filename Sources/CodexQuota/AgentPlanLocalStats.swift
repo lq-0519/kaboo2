@@ -177,10 +177,13 @@ final class AgentPlanLocalStatsService {
   /// - Parameters:
   ///   - home: 当前 Codex 会话数据库和本机日志的目录。
   ///   - now: 刷新时刻，决定北京时间窗口以及本次快照的上限。
-  func fetch(home: URL, now: Date = Date()) throws -> AgentPlanLocalSnapshot {
+  ///   - hourCount: 本机最近时段统计包含的小时数。
+  func fetch(
+    home: URL, now: Date = Date(), hourCount: Int = AgentPlanHourlyUsage.defaultHourCount
+  ) throws -> AgentPlanLocalSnapshot {
     let calendar = AgentPlanTrend.calendar
     let dayStart = calendar.date(byAdding: .day, value: -6, to: calendar.startOfDay(for: now)) ?? now
-    let hourStart = AgentPlanHourlyUsage.hourStarts(at: now).first ?? now
+    let hourStart = AgentPlanHourlyUsage.hourStarts(at: now, hourCount: hourCount).first ?? now
     let sources = try CodexThreadStore.agentPlanSources(home: home, since: dayStart)
     let activeIDs = Set(sources.map(\.id))
     rollouts = rollouts.filter { activeIDs.contains($0.key) }

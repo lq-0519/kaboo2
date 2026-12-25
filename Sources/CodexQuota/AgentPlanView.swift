@@ -4,8 +4,10 @@ import AppKit
 final class AgentPlanView: NSStackView {
   /// 今日总额包含加量包。
   private let today = NSTextField(labelWithString: "")
-  /// 含当前小时的 12 个整点用量，置于七天图表上方。
+  /// 含当前小时的最近 N 个整点用量，置于七天图表上方。
   private let hourlyChart = QuotaUsageChartView(style: .hourlyDollars)
+  /// 根据设置展示最近 N 小时用量标题。
+  private let hourlyTitle = NSTextField(labelWithString: "")
   /// 默认只标注时区和单位，悬停时替换为对应小时及其金额。
   private let hourlyDetail = NSTextField(labelWithString: "暂无用量数据")
   /// 在日图上方显示当前基础余额折算的工作日日均金额和剩余工作日。
@@ -32,7 +34,7 @@ final class AgentPlanView: NSStackView {
     alignment = .leading
     spacing = 6
     let title = NSTextField(labelWithString: "Agent Plan · 公司")
-    let hourlyTitle = NSTextField(labelWithString: "近 \(AgentPlanHourlyUsage.hourCount) 小时用量")
+    hourlyTitle.stringValue = "近 \(AgentPlanHourlyUsage.defaultHourCount) 小时用量"
     let dailyTitle = NSTextField(labelWithString: "近 7 天用量")
     let base = NSTextField(labelWithString: "本月基础额度")
     for label in [title, today, hourlyTitle, dailyTitle, base, remaining] {
@@ -85,9 +87,11 @@ final class AgentPlanView: NSStackView {
     let now = Date()
     let money = AgentPlanBalance.dollars
     today.stringValue = trend?.todayAmount(at: now).map { "今日已用 \(money($0)) USD" } ?? "今日暂无数据"
-    let hours = store.planHourlyUsage?.columns(at: now) ?? []
+    let hourCount = store.planHourlyHours
+    hourlyTitle.stringValue = "近 \(hourCount) 小时用量"
+    let hours = store.planHourlyUsage?.columns(at: now, hourCount: hourCount) ?? []
     hourlyChart.isHidden = hours.isEmpty
-    hourlyChart.update(hours)
+    hourlyChart.update(hours, hourCount: hourCount)
     let recommendation = AgentPlanWorkdayBudget.recommendation(balance: balance, trend: trend, now: now)
     budget.isHidden = recommendation == nil && trend != nil
     budget.stringValue = recommendation.map { recommendation in
@@ -109,6 +113,7 @@ final class AgentPlanView: NSStackView {
     status.stringValue = [label, store.planError ?? (trend?.partial == true ? "今日仍在统计" : nil)]
       .compactMap { $0 }.joined(separator: " · ")
     localDetails.update(
-      snapshot: store.planLocalSnapshot, loading: store.planLocalLoading, error: store.planLocalError)
+      snapshot: store.planLocalSnapshot, loading: store.planLocalLoading, error: store.planLocalError,
+      hourCount: hourCount)
   }
 }

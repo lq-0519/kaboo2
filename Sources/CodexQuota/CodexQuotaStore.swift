@@ -12,11 +12,13 @@ final class CodexQuotaStore {
   private var planTimer: Timer?
   /// 定时、手动和唤醒刷新共享同一个请求标记。
   private var planLoading = false
+  /// 小时窗口在查询期间改变时，等本轮返回后再按新窗口补查一次。
+  private var planRefreshPending = false
   /// 公司当前月度基础额度及可选加量包。
   private(set) var planBalance: AgentPlanBalance?
   /// 公司最近七个北京时间自然日的用量。
   private(set) var planTrend: AgentPlanTrend?
-  /// 公司最近一次成功获取的小时用量，弹窗根据当前整点截取最近 12 小时。
+  /// 公司最近一次成功获取的小时用量，弹窗根据当前整点截取最近 N 小时。
   private(set) var planHourlyUsage: AgentPlanHourlyUsage?
   /// 仅在公司额度区域展示的查询错误。
   private(set) var planError: String?
@@ -28,6 +30,8 @@ final class CodexQuotaStore {
   private(set) var planLocalSnapshot: AgentPlanLocalSnapshot?
   /// 正在读本机日志时合并重复触发，不影响菜单栏余额刷新。
   private(set) var planLocalLoading = false
+  /// 小时窗口在读取本机日志期间改变时，等本轮完成后按新窗口重新统计。
+  private var planLocalRefreshPending = false
   /// 本机数据读取错误，不与席位余额的错误混用。
   private(set) var planLocalError: String?
   /// 只更新设置中的联动提示，保留输入中的窗口数字。
@@ -112,6 +116,32 @@ final class CodexQuotaStore {
     }
   }
 
+  /// 弹窗小时用量图与本机近 N 小时统计共用的窗口大小，默认 12 小时，限制在 1～24 小时。
+  var planHourlyHours: Int {
+    get {
+      let stored = UserDefaults.standard.object(forKey: Self.planHourlyHoursKey) as? Int
+      return Self.clampPlanHourlyHours(stored ?? AgentPlanHourlyUsage.defaultHourCount)
+    }
+    set {
+      let clamped = Self.clampPlanHourlyHours(newValue)
+      let previous = planHourlyHours
+      UserDefaults.standard.set(clamped, forKey: Self.planHourlyHoursKey)
+      guard clamped != previous else { return }
+      planLocalSnapshot = nil
+      if planLoading {
+        planRefreshPending = true
+      } else {
+        refreshPlan()
+      }
+      if planLocalLoading {
+        planLocalRefreshPending = true
+      } else {
+        refreshPlanLocalStats()
+      }
+      onChange?()
+    }
+  }
+
   /// 是否在弹窗展示个人额度、用量趋势和重置卡。未保存时默认开启，修改后只重绘界面。
   var showsPersonalQuotaInPopover: Bool {
     get { UserDefaults.standard.object(forKey: "popover.showPersonalQuota") as? Bool ?? true }
@@ -132,6 +162,9 @@ final class CodexQuotaStore {
 
   /// Persisted key for the user-selected HTTPS refresh interval.
   private static let refreshIntervalKey = "quotaRefreshIntervalSeconds"
+
+  /// 保存弹窗小时用量图和本机统计共用的最近小时数。
+  private static let planHourlyHoursKey = "agentPlan.hourlyHours"
 
   /// Persisted key for the low-frequency reset-credit refresh interval.
   private static let creditsRefreshIntervalKey = "creditsRefreshIntervalMinutes"
@@ -434,13 +467,18 @@ final class CodexQuotaStore {
     planLoading = true
     onChange?()
     let service = planService
+    let hourCount = planHourlyHours
     planQueue.async { [weak self] in
-      let result = service.fetch()
+      let result = service.fetch(hourCount: hourCount)
       DispatchQueue.main.async {
         guard let self, !self.isShuttingDown else { return }
         (self.planBalance, self.planTrend, self.planHourlyUsage, self.planError) = result
         self.planLoading = false
         self.onChange?()
+        if self.planRefreshPending {
+          self.planRefreshPending = false
+          self.refreshPlan()
+        }
       }
     }
   }
@@ -450,11 +488,12 @@ final class CodexQuotaStore {
     guard !isShuttingDown, showsAgentPlanInPopover, !planLocalLoading else { return }
     let home = provider.config?.home ?? CodexTransportSettings().homeURL
     let service = planLocalService
+    let hourCount = planHourlyHours
     planLocalLoading = true
     planLocalError = nil
     onChange?()
     planLocalQueue.async { [weak self] in
-      let result = Result { try service.fetch(home: home) }
+      let result = Result { try service.fetch(home: home, hourCount: hourCount) }
       DispatchQueue.main.async {
         guard let self, !self.isShuttingDown else { return }
         self.planLocalLoading = false
@@ -463,6 +502,10 @@ final class CodexQuotaStore {
         case .failure: self.planLocalError = "无法读取本机 Agent Plan 记录"
         }
         self.onChange?()
+        if self.planLocalRefreshPending {
+          self.planLocalRefreshPending = false
+          self.refreshPlanLocalStats()
+        }
       }
     }
   }
@@ -822,6 +865,12 @@ final class CodexQuotaStore {
   /// Clamps persisted or typed intervals to the resource-protection bounds.
   private static func clampInterval(_ value: Int) -> Int {
     min(maximumRefreshInterval, max(minimumRefreshInterval, value))
+  }
+
+  /// 将小时窗口限制在 1～24 个整点之间。
+  /// - Parameter hours: 用户输入或持久化的最近小时数。
+  private static func clampPlanHourlyHours(_ hours: Int) -> Int {
+    min(AgentPlanHourlyUsage.maximumHourCount, max(AgentPlanHourlyUsage.minimumHourCount, hours))
   }
 
   /// Clamps reset-credit minutes to the process-friendly settings range.

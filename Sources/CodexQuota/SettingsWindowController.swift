@@ -58,6 +58,10 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate, NSToo
   private let planTodayUSDFontSize = NSPopUpButton()
   /// 独立刷新周期，单位为秒。
   private let planSeconds = NSTextField()
+  /// 弹窗小时用量图和本机统计共用的最近小时数。
+  private let planHourlyHours = NSTextField()
+  /// 与最近小时数输入框同步的步进控件。
+  private let planHourlyHoursStepper = NSStepper()
   /// 选择要编辑的 Agent Plan 模型，不切换 Codex 当前会话的模型。
   private let planModels = NSPopUpButton(frame: .zero, pullsDown: false)
   /// 记录已渲染的模型列表，以便自动刷新时保留当前选择。
@@ -602,6 +606,21 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate, NSToo
     planTodayUSDFontSize.setAccessibilityLabel("Agent Plan 菜单栏今日已用 USD 字号")
     configureNumberField(planSeconds, minimum: 10, maximum: 86400, action: #selector(planIntervalChanged))
     planSeconds.setAccessibilityLabel("Agent Plan 刷新秒数")
+    configureNumberField(
+      planHourlyHours,
+      minimum: AgentPlanHourlyUsage.minimumHourCount,
+      maximum: AgentPlanHourlyUsage.maximumHourCount,
+      action: #selector(planHourlyHoursCommitted)
+    )
+    configureStepper(
+      planHourlyHoursStepper,
+      minimum: Double(AgentPlanHourlyUsage.minimumHourCount),
+      maximum: Double(AgentPlanHourlyUsage.maximumHourCount),
+      increment: 1,
+      action: #selector(planHourlyHoursStepperChanged)
+    )
+    planHourlyHours.setAccessibilityLabel("最近小时数")
+    planHourlyHoursStepper.setAccessibilityLabel("最近小时数")
     planModels.target = self
     planModels.action = #selector(planModelChanged)
     planModels.setAccessibilityLabel("要配置上下文窗口的 Agent Plan 模型")
@@ -628,6 +647,14 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate, NSToo
       [settingLabel("显示顺序"), trailingControls([planOrder])],
       [settingLabel("余额 / 百分比字号"), trailingControls([planFontSize])],
       [settingLabel("今日已用 USD 字号"), trailingControls([planTodayUSDFontSize])],
+      [
+        settingLabel("最近小时数"),
+        numericControls(
+          field: planHourlyHours,
+          stepper: planHourlyHoursStepper,
+          unit: "小时"
+        ),
+      ],
       [settingLabel("额度刷新"), trailingControls([planSeconds, settingLabel("秒")])],
     ])
     let windowGrid = settingsGrid(rows: [
@@ -662,7 +689,7 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate, NSToo
       section("文字、时间与颜色", rows: [styleGrid]),
     ])
     addPage("Agent Plan", symbol: "building.2", sections: [
-      section("菜单栏与刷新", rows: [planGrid]),
+      section("显示与刷新", rows: [planGrid]),
       section("本机模型目录", rows: [planCatalogInfo]),
       section("上下文窗口", rows: [
         windowGrid, personalDefaultRow, companyDefaultRow, windowError, planWindowHint,
@@ -700,6 +727,7 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate, NSToo
       errorLabel.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -48),
       planWindow.widthAnchor.constraint(equalToConstant: 112),
       planSeconds.widthAnchor.constraint(equalToConstant: 76),
+      planHourlyHours.widthAnchor.constraint(equalToConstant: 76),
       quotaIntervalField.widthAnchor.constraint(equalToConstant: 76),
       creditsIntervalField.widthAnchor.constraint(equalToConstant: 76),
       firstCreditReminderField.widthAnchor.constraint(equalToConstant: 54),
@@ -810,6 +838,8 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate, NSToo
     }
     if field === planSeconds {
       planIntervalChanged()
+    } else if field === planHourlyHours {
+      planHourlyHoursCommitted()
     } else if field === quotaIntervalField {
       commitQuotaInterval()
     } else if field === creditsIntervalField {
@@ -946,6 +976,19 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate, NSToo
     planSeconds.integerValue = store.planInterval
   }
 
+  /// 保存最近小时数并回显限制范围后的实际值，同时触发公司小时用量和本机统计更新。
+  @objc private func planHourlyHoursCommitted() {
+    store.planHourlyHours = planHourlyHours.integerValue
+    planHourlyHours.integerValue = store.planHourlyHours
+    planHourlyHoursStepper.integerValue = store.planHourlyHours
+  }
+
+  /// 将步进控件的值写入输入框后立即保存最近小时数。
+  @objc private func planHourlyHoursStepperChanged() {
+    planHourlyHours.integerValue = planHourlyHoursStepper.integerValue
+    planHourlyHoursCommitted()
+  }
+
   /// 切换编辑对象并回显该模型的设置，不改变 Codex 当前使用的模型。
   @objc private func planModelChanged() {
     fillPlanWindow(force: true)
@@ -1009,6 +1052,10 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate, NSToo
       popup.selectItem(at: sizeIndex ?? 0)
     }
     if planSeconds.currentEditor() == nil { planSeconds.integerValue = store.planInterval }
+    if planHourlyHours.currentEditor() == nil {
+      planHourlyHours.integerValue = store.planHourlyHours
+      planHourlyHoursStepper.integerValue = store.planHourlyHours
+    }
     renderPlanStatus()
     renderGreeting()
     if creditAutoUseField.currentEditor() == nil {

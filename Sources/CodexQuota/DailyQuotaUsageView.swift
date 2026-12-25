@@ -139,7 +139,10 @@ final class QuotaUsageChartView: NSView {
   }
 
   /// 按时段均分图表宽度，提供 VoiceOver 热区以及日图的原生提示。
-  private let columns: [NSView]
+  private var columns: [NSView] = []
+
+  /// 容纳当前列视图的横向布局；小时窗口改变时只重建其中的列。
+  private let columnsLayout = NSStackView()
 
   /// 与每一列对应的用量和时段，由旧到新排列。
   private var usage: [UsageColumn] = []
@@ -171,29 +174,24 @@ final class QuotaUsageChartView: NSView {
   /// - Parameter style: 图表使用的时间粒度、用量单位和统计时区。
   init(style: Style) {
     self.style = style
-    columns = (0..<(style == .hourlyDollars ? AgentPlanHourlyUsage.hourCount : 7)).map { _ in NSView() }
     super.init(frame: .zero)
     translatesAutoresizingMaskIntoConstraints = false
 
-    let layout = NSStackView(views: columns)
-    layout.orientation = .horizontal
-    layout.alignment = .centerY
-    layout.distribution = .fillEqually
-    layout.spacing = 0
-    layout.translatesAutoresizingMaskIntoConstraints = false
-    addSubview(layout)
+    columnsLayout.orientation = .horizontal
+    columnsLayout.alignment = .centerY
+    columnsLayout.distribution = .fillEqually
+    columnsLayout.spacing = 0
+    columnsLayout.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(columnsLayout)
 
     NSLayoutConstraint.activate([
-      layout.leadingAnchor.constraint(equalTo: leadingAnchor, constant: axisWidth),
-      layout.trailingAnchor.constraint(equalTo: trailingAnchor),
-      layout.topAnchor.constraint(equalTo: topAnchor),
-      layout.bottomAnchor.constraint(equalTo: bottomAnchor),
+      columnsLayout.leadingAnchor.constraint(equalTo: leadingAnchor, constant: axisWidth),
+      columnsLayout.trailingAnchor.constraint(equalTo: trailingAnchor),
+      columnsLayout.topAnchor.constraint(equalTo: topAnchor),
+      columnsLayout.bottomAnchor.constraint(equalTo: bottomAnchor),
     ])
-    for column in columns {
-      column.translatesAutoresizingMaskIntoConstraints = false
-      column.heightAnchor.constraint(equalTo: layout.heightAnchor).isActive = true
-      column.setAccessibilityRole(.staticText)
-    }
+    configureColumns(
+      count: style == .hourlyDollars ? AgentPlanHourlyUsage.defaultHourCount : 7)
     if hourly {
       addTrackingArea(NSTrackingArea(
         rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
@@ -207,14 +205,39 @@ final class QuotaUsageChartView: NSView {
     fatalError("init(coder:) is not supported")
   }
 
+  /// 按 count 重建等宽的列热区，供日图固定七列和小时图切换窗口大小使用。
+  /// - Parameter count: 当前图表需要展示的时段列数。
+  private func configureColumns(count: Int) {
+    guard count != columns.count else { return }
+    for column in columns {
+      columnsLayout.removeArrangedSubview(column)
+      column.removeFromSuperview()
+    }
+    columns = (0..<count).map { _ in NSView() }
+    for column in columns {
+      column.translatesAutoresizingMaskIntoConstraints = false
+      column.setAccessibilityRole(.staticText)
+      columnsLayout.addArrangedSubview(column)
+      column.heightAnchor.constraint(equalTo: columnsLayout.heightAnchor).isActive = true
+    }
+    needsLayout = true
+  }
+
   /// 取当前图表能容纳的最近时段，重新计算纵轴上限并更新各列的悬停和辅助功能说明。
-  /// - Parameter values: 按时段从早到晚排列的用量，空金额的时段保留位置。
-  func update(_ values: [UsageColumn]) {
+  /// - Parameters:
+  ///   - values: 按时段从早到晚排列的用量，空金额的时段保留位置。
+  ///   - hourCount: 小时图使用的窗口大小，日图忽略此参数。
+  func update(_ values: [UsageColumn], hourCount: Int? = nil) {
     if hourly && (window?.isVisible != true || isHiddenOrHasHiddenAncestor) {
       hoveredIndex = nil
     }
+    let columnsChanged = hourly && hourCount.map { $0 != columns.count } ?? false
+    if columnsChanged, let hourCount {
+      configureColumns(count: hourCount)
+      hoveredIndex = nil
+    }
     let visible = Array(values.suffix(columns.count))
-    guard usage != visible else { return }
+    guard columnsChanged || usage != visible else { return }
     usage = visible
     let maximum = usage.compactMap(\.amount).max() ?? 0
     axisMaximum = dollars ? max(0.04, ceil(maximum * 25) / 25) : min(100, maximum + 5)
