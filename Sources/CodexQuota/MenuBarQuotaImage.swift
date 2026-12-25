@@ -235,12 +235,13 @@ enum MenuBarQuotaImage {
       }
       if let budgetIndex, let budgetLine { usageLines.insert(budgetLine, at: budgetIndex) }
     }
+    let separatorSpace = "\u{2004}"
     let balanceLines = fittedPlanLines(size: fontSize) { font in
       rows.enumerated().map { index, row in
         if separatesUsage {
-          return textLine("/\u{2004}\(row.remaining)", font: font, color: color)
+          return textLine("/\(separatorSpace)\(row.remaining)", font: font, color: color)
         }
-        let value = row.used.map { "\($0)\u{2004}/\u{2004}\(row.remaining)" } ?? row.remaining
+        let value = row.used.map { "\($0)\(separatorSpace)/\(separatorSpace)\(row.remaining)" } ?? row.remaining
         let warning = index == 0 && showsWarning ? "⚠ " : ""
         return textLine(warning + value, font: font, color: color)
       }
@@ -259,7 +260,15 @@ enum MenuBarQuotaImage {
     }
     let planOrigin = personal.map { $0.width + 4 } ?? 0
     let usageOrigin = planOrigin + (warning == nil ? 0 : warningWidth + 2)
-    let balanceOrigin = usageOrigin + (separatesUsage ? usageWidth + 3 : 0)
+    let slashLeftSpacing: CGFloat
+    if separatesUsage, let line = balanceLines.first {
+      let spaceStart = CTLineGetOffsetForStringIndex(line, 1, nil)
+      let spaceEnd = CTLineGetOffsetForStringIndex(line, 1 + separatorSpace.utf16.count, nil)
+      slashLeftSpacing = CGFloat(spaceEnd - spaceStart)
+    } else {
+      slashLeftSpacing = 0
+    }
+    let balanceOrigin = usageOrigin + usageWidth + slashLeftSpacing
     let imageSize = NSSize(width: max(1, balanceOrigin + balanceWidth), height: 22)
     let image = NSImage(size: imageSize, flipped: false) { _ in
       guard let context = NSGraphicsContext.current?.cgContext else { return false }
