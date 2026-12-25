@@ -144,6 +144,8 @@ final class AgentPlanService {
   private var hourlyUsage: AgentPlanHourlyUsage?
   /// 按席位保存工作日预算，并为本轮查询到的日用量补充标记。
   private let budgetHistory = AgentPlanBudgetHistory()
+  /// 按席位保存历史日与小时用量，刷新时只重新查询最近窗口。
+  private let usageCache = AgentPlanUsageCache()
 
   /// 每轮先解析本人席位，随后分别获取余额、日用量和小时用量，单项失败不清空同席位缓存。
   /// - Parameters:
@@ -152,6 +154,7 @@ final class AgentPlanService {
   func fetch(
     hourCount: Int, dayCount: Int
   ) -> (AgentPlanBalance?, AgentPlanTrend?, AgentPlanHourlyUsage?, String?) {
+    defer { usageCache.saveIfChanged() }
     do {
       let seat = try command(["plans", "get-seat-info"])
       guard let id = seat["seat_id"] as? String, !id.isEmpty else {
@@ -219,102 +222,219 @@ final class AgentPlanService {
     return result
   }
 
-  /// 用本人席位 seat 查询含今天的最近 dayCount 天趋势。日明细和趋势合计一致时补零；旧响应没有趋势合计时再用区间汇总校验。
+  /// 查询一段连续自然日的日用量，校验接口合计后返回每个已确认的自然日桶。
+  /// - Parameters:
+  ///   - seat: 本次查询的员工席位 ID。
+  ///   - start: 查询起始自然日零点。
+  ///   - end: 查询结束自然日零点。
+  ///   - today: 当前北京时间自然日零点，用于判断今天是否仍允许补零。
+  private func queryDailyRange(
+    seat: String, from start: Date, through end: Date, today: Date
+  ) throws -> (values: [Date: AgentPlanCachedUsage], partial: Bool) {
+    let calendar = AgentPlanTrend.calendar
+    let data = try queryUsage(seat: seat, from: start, through: end, interval: "day")
+    guard let total = number(data["total_amount"]), let items = data["items"] as? [[String: Any]]
+    else { throw CodexQuotaError.invalidResponse }
+    var dates: [Date] = []
+    var cursor = start
+    while cursor <= end {
+      dates.append(cursor)
+      guard let next = calendar.date(byAdding: .day, value: 1, to: cursor), next > cursor else {
+        break
+      }
+      cursor = next
+    }
+    var raw: [Date: AgentPlanCachedUsage] = [:]
+    var sum = 0.0
+    for item in items {
+      guard let time = number(item["time"]), let amount = number(item["total_amount"]) else {
+        throw CodexQuotaError.invalidResponse
+      }
+      let date = calendar.startOfDay(for: Date(timeIntervalSince1970: time / 1000))
+      guard dates.contains(date), raw[date] == nil else { throw CodexQuotaError.invalidResponse }
+      let booster = number(item["booster_package_amount"])
+      let base = number(item["within_plan_amount"]) ?? booster.flatMap {
+        $0 <= amount + 0.00001 ? max(0, amount - $0) : nil
+      }
+      raw[date] = AgentPlanCachedUsage(
+        amount: amount, booster: booster ?? 0,
+        baseAmount: base.flatMap { $0 <= amount + 0.00001 ? min($0, amount) : nil })
+      sum += amount
+    }
+    let trendTotal = number(data["trend_total_amount"]) ?? total
+    guard abs(sum - trendTotal) < 0.00001 else { throw CodexQuotaError.invalidResponse }
+    let partial = data["partial"] as? Bool == true
+    var values: [Date: AgentPlanCachedUsage] = [:]
+    for date in dates {
+      if let value = raw[date] {
+        values[date] = value
+      } else if !partial || date < today {
+        values[date] = AgentPlanCachedUsage(amount: 0, booster: 0, baseAmount: 0)
+      }
+    }
+    return (values, partial)
+  }
+
+  /// 用本地历史缓存和最近 7 天实时结果构造日趋势；首次切到更长窗口时按 31 天分批补齐缺失历史。
   /// - Parameters:
   ///   - seat: 本次查询的员工席位 ID。
   ///   - dayCount: 趋势窗口包含的自然日数。
   private func readTrend(seat: String, dayCount: Int) throws -> AgentPlanTrend {
     let calendar = AgentPlanTrend.calendar
     let today = calendar.startOfDay(for: Date())
+    let seatKey = AgentPlanUsageCache.seatHash(seat)
+    let recentStart = calendar.date(byAdding: .day, value: -6, to: today) ?? today
+    let recent = try queryDailyRange(seat: seat, from: recentStart, through: today, today: today)
+    let recentEndExclusive = calendar.date(byAdding: .day, value: 1, to: today) ?? today
+    usageCache.replaceDaily(
+      seat: seatKey, start: recentStart, endExclusive: recentEndExclusive, values: recent.values)
     let count = max(1, dayCount)
     let dates = (-(count - 1)...0).compactMap {
       calendar.date(byAdding: .day, value: $0, to: today)
     }
-    guard !dates.isEmpty else { throw CodexQuotaError.invalidResponse }
-    var values: [Date: UsageColumn] = [:]
-    var consistent = true
-    var partial = false
-    var index = 0
-    while index < dates.count {
-      let endIndex = min(index + AgentPlanTrend.maximumDailyQueryDays, dates.count)
-      let chunkStart = dates[index]
-      let chunkEnd = dates[endIndex - 1]
-      let data = try queryUsage(seat: seat, from: chunkStart, through: chunkEnd, interval: "day")
-      guard let total = number(data["total_amount"]),
-        let items = data["items"] as? [[String: Any]]
-      else { throw CodexQuotaError.invalidResponse }
-      var chunkSum = 0.0
-      for item in items {
-        guard let time = number(item["time"]), let amount = number(item["total_amount"]) else {
-          throw CodexQuotaError.invalidResponse
-        }
-        let date = calendar.startOfDay(for: Date(timeIntervalSince1970: time / 1000))
-        guard date >= chunkStart, date <= chunkEnd, values[date] == nil else {
-          throw CodexQuotaError.invalidResponse
-        }
-        let booster = number(item["booster_package_amount"])
-        let base = number(item["within_plan_amount"]) ?? booster.flatMap {
-          $0 <= amount + 0.00001 ? max(0, amount - $0) : nil
-        }
-        values[date] = UsageColumn(
-          date: date, amount: amount, booster: booster ?? 0,
-          baseAmount: base.flatMap { $0 <= amount + 0.00001 ? min($0, amount) : nil })
-        chunkSum += amount
-      }
-      let chunkTotal = number(data["trend_total_amount"]) ?? total
-      if abs(chunkSum - chunkTotal) >= 0.00001 {
-        consistent = false
-      }
-      if data["partial"] as? Bool == true { partial = true }
-      index = endIndex
+    guard let earliest = dates.first else { throw CodexQuotaError.invalidResponse }
+    let missingHistorical = dates.contains { date in
+      date < recentStart && usageCache.daily(seat: seatKey, date: date) == nil
     }
-    if !consistent { partial = true }
-    let days = dates.map { date in
-      let emptyAmount: Double? = consistent && (!partial || date < today) ? 0 : nil
-      return values[date] ?? UsageColumn(date: date, amount: emptyAmount, baseAmount: emptyAmount)
+    if missingHistorical,
+      let backfillEnd = calendar.date(byAdding: .day, value: -1, to: recentStart),
+      earliest <= backfillEnd
+    {
+      var cursor = earliest
+      while cursor <= backfillEnd {
+        let remaining = calendar.dateComponents([.day], from: cursor, to: backfillEnd).day ?? 0
+        let span = min(AgentPlanTrend.maximumDailyQueryDays - 1, max(0, remaining))
+        let chunkEnd = calendar.date(byAdding: .day, value: span, to: cursor) ?? backfillEnd
+        let chunkEndExclusive = calendar.date(byAdding: .day, value: 1, to: chunkEnd) ?? chunkEnd
+        if let result = try? queryDailyRange(
+          seat: seat, from: cursor, through: chunkEnd, today: today)
+        {
+          usageCache.replaceDaily(
+            seat: seatKey, start: cursor, endExclusive: chunkEndExclusive, values: result.values)
+        }
+        guard let next = calendar.date(byAdding: .day, value: 1, to: chunkEnd), next > cursor else {
+          break
+        }
+        cursor = next
+      }
     }
-    return AgentPlanTrend(days: days, partial: partial, amountsReconcile: consistent)
+    let days = dates.map { date -> UsageColumn in
+      guard let usage = usageCache.daily(seat: seatKey, date: date) else {
+        return UsageColumn(date: date, amount: nil, baseAmount: nil)
+      }
+      return UsageColumn(
+        date: date, amount: usage.amount, booster: usage.booster, baseAmount: usage.baseAmount)
+    }
+    let historyKnown = dates.filter { $0 < today }.allSatisfy {
+      usageCache.daily(seat: seatKey, date: $0) != nil
+    }
+    let amountsReconcile = historyKnown
+    let partial = recent.partial || !amountsReconcile
+    return AgentPlanTrend(days: days, partial: partial, amountsReconcile: amountsReconcile)
   }
 
-  /// 按小时拉取覆盖展示窗口的自然日，核对趋势合计后仅为已覆盖的缺桶补零。
+  /// 查询一段连续自然日的小时用量，校验接口合计后返回已确认的小时桶。
   /// - Parameters:
-  ///   - seat: 本次查询的员工席位 ID，与余额和日用量查询使用同一个席位。
+  ///   - seat: 本次查询的员工席位 ID。
+  ///   - startDay: 查询起始自然日零点。
+  ///   - endDay: 查询结束自然日零点。
+  ///   - now: 当前时刻，用于限制今天只查询到当前小时。
+  private func queryHourlyRange(
+    seat: String, from startDay: Date, through endDay: Date, now: Date
+  ) throws -> [Date: AgentPlanCachedUsage] {
+    let calendar = AgentPlanTrend.calendar
+    let today = calendar.startOfDay(for: now)
+    let currentHour = calendar.dateInterval(of: .hour, for: now)?.start ?? now
+    guard let rangeEnd = calendar.date(byAdding: .day, value: 1, to: endDay) else {
+      throw CodexQuotaError.invalidResponse
+    }
+    let data = try queryUsage(
+      seat: seat, from: startDay, through: endDay, interval: "hour", trendOnly: true)
+    guard data["interval"] as? String == "hour", let items = data["items"] as? [[String: Any]]
+    else { throw CodexQuotaError.invalidResponse }
+    var raw: [Date: AgentPlanCachedUsage] = [:]
+    for item in items {
+      guard let time = number(item["time"]), let amount = number(item["total_amount"]),
+        let hour = calendar.dateInterval(
+          of: .hour, for: Date(timeIntervalSince1970: time / 1000))?.start,
+        hour >= startDay, hour < rangeEnd, raw[hour] == nil
+      else { throw CodexQuotaError.invalidResponse }
+      raw[hour] = AgentPlanCachedUsage(
+        amount: amount, booster: number(item["booster_package_amount"]) ?? 0, baseAmount: nil)
+    }
+    let sum = raw.values.reduce(0.0) { $0 + $1.amount }
+    guard let trendTotal = number(data["trend_total_amount"]), abs(sum - trendTotal) < 0.00001
+    else { throw CodexQuotaError.invalidResponse }
+    let partial = data["partial"] as? Bool != false
+    let endExclusive = min(rangeEnd, currentHour.addingTimeInterval(3600))
+    let lastVisibleHour = endDay < today ? rangeEnd.addingTimeInterval(-3600) : currentHour
+    let missingAfter = max(today, raw.keys.filter { $0 <= lastVisibleHour }.max() ?? today)
+    var values: [Date: AgentPlanCachedUsage] = [:]
+    var hour = startDay
+    while hour < endExclusive {
+      if let value = raw[hour] {
+        values[hour] = value
+      } else if hour < today || !partial || hour < missingAfter {
+        values[hour] = AgentPlanCachedUsage(amount: 0, booster: 0, baseAmount: nil)
+      }
+      hour = hour.addingTimeInterval(3600)
+    }
+    return values
+  }
+
+  /// 组合本地小时缓存和最近两天实时结果；第一次查看 7 天窗口时回补更早的历史小时。
+  /// - Parameters:
+  ///   - seat: 本次查询的员工席位 ID。
   ///   - now: 计算最近 hourCount 个小时和北京时间当天的基准时刻。
   ///   - hourCount: 小时用量窗口包含的整点数。
   private func readHourlyUsage(
     seat: String, now: Date, hourCount: Int
   ) throws -> AgentPlanHourlyUsage {
     let calendar = AgentPlanTrend.calendar
-    let hours = AgentPlanHourlyUsage.hourStarts(at: now, hourCount: hourCount)
     let today = calendar.startOfDay(for: now)
-    guard let first = hours.first, let last = hours.last,
-      let tomorrow = calendar.date(byAdding: .day, value: 1, to: today)
+    let currentHour = calendar.dateInterval(of: .hour, for: now)?.start ?? now
+    let yesterday = calendar.date(byAdding: .day, value: -1, to: today) ?? today
+    let seatKey = AgentPlanUsageCache.seatHash(seat)
+    let recent = try queryHourlyRange(
+      seat: seat, from: yesterday, through: today, now: now)
+    usageCache.replaceHourly(
+      seat: seatKey, start: yesterday, endExclusive: currentHour.addingTimeInterval(3600),
+      values: recent)
+    let hours = AgentPlanHourlyUsage.hourStarts(at: now, hourCount: hourCount)
+    guard let first = hours.first,
+      let firstDay = calendar.dateInterval(of: .day, for: first)?.start,
+      let backfillEnd = calendar.date(byAdding: .day, value: -1, to: yesterday)
     else { throw CodexQuotaError.invalidResponse }
-    let startDay = calendar.startOfDay(for: first)
-    let data = try queryUsage(seat: seat, from: startDay, through: today, interval: "hour", trendOnly: true)
-    guard data["interval"] as? String == "hour", let items = data["items"] as? [[String: Any]]
-    else { throw CodexQuotaError.invalidResponse }
-
-    var values: [Date: UsageColumn] = [:]
-    for item in items {
-      guard let time = number(item["time"]), let amount = number(item["total_amount"]),
-        let hour = calendar.dateInterval(of: .hour, for: Date(timeIntervalSince1970: time / 1000))?.start,
-        hour >= startDay, hour < tomorrow, values[hour] == nil
-      else { throw CodexQuotaError.invalidResponse }
-      values[hour] = UsageColumn(
-        date: hour, amount: amount, booster: number(item["booster_package_amount"]) ?? 0)
+    if firstDay <= backfillEnd {
+      let missingHistorical = hours.contains { hour in
+        hour < yesterday && usageCache.hourly(seat: seatKey, hour: hour) == nil
+      }
+      if missingHistorical {
+        var cursor = firstDay
+        while cursor <= backfillEnd {
+          let remaining = calendar.dateComponents([.day], from: cursor, to: backfillEnd).day ?? 0
+          let span = min(AgentPlanTrend.maximumDailyQueryDays - 1, max(0, remaining))
+          let chunkEnd = calendar.date(byAdding: .day, value: span, to: cursor) ?? backfillEnd
+          let chunkEndExclusive = calendar.date(byAdding: .day, value: 1, to: chunkEnd) ?? chunkEnd
+          if let values = try? queryHourlyRange(
+            seat: seat, from: cursor, through: chunkEnd, now: now)
+          {
+            usageCache.replaceHourly(
+              seat: seatKey, start: cursor, endExclusive: chunkEndExclusive, values: values)
+          }
+          guard let next = calendar.date(byAdding: .day, value: 1, to: chunkEnd), next > cursor else {
+            break
+          }
+          cursor = next
+        }
+      }
     }
-    let sum = values.values.reduce(0.0) { $0 + ($1.amount ?? 0) }
-    let consistent = number(data["trend_total_amount"]).map { abs(sum - $0) < 0.00001 } ?? false
-    let partial = data["partial"] as? Bool != false
-    // 区间仍在统计时，只补已结束的自然日和最近返回的小时之前的空桶，尾部未返回的数据继续留空。
-    let missingAfter = max(today, values.keys.filter { $0 <= last }.max() ?? today)
     let visible = hours.compactMap { hour -> UsageColumn? in
-      if let value = values[hour] { return value }
-      guard consistent, !partial || hour < missingAfter else { return nil }
-      return UsageColumn(date: hour, amount: 0)
+      guard let usage = usageCache.hourly(seat: seatKey, hour: hour) else { return nil }
+      return UsageColumn(date: hour, amount: usage.amount, booster: usage.booster)
     }
-    return AgentPlanHourlyUsage(values: Dictionary(uniqueKeysWithValues: visible.map { ($0.date, $0) }))
+    return AgentPlanHourlyUsage(
+      values: Dictionary(uniqueKeysWithValues: visible.map { ($0.date, $0) }))
   }
 
   /// 按北京时间传递起止日期，并校验返回结果属于请求的席位、币种和区间。
