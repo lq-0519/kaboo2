@@ -150,12 +150,30 @@ final class CodexQuotaStore {
 
   /// 图表范围变化后按新窗口重新查询公司额度，不改动本机详情使用的固定范围。
   private func refreshForRangeChange() {
+    applyCachedPlanSnapshot()
+    onChange?()
     if planLoading {
       planRefreshPending = true
     } else {
       refreshPlan()
     }
-    onChange?()
+  }
+
+  /// 范围切换时先用本地缓存构造当前窗口并立即重绘，网络刷新返回后再覆盖修正。
+  /// - Parameter now: 计算北京时间窗口的基准时刻。
+  private func applyCachedPlanSnapshot(now: Date = Date()) {
+    let budgets = Dictionary(uniqueKeysWithValues: (planTrend?.days ?? []).compactMap { day in
+      day.dailyBudget.map { (day.date, $0) }
+    })
+    if var cached = planService.cachedTrend(dayCount: planDailyDays, now: now) {
+      for index in cached.days.indices where cached.days[index].dailyBudget == nil {
+        cached.days[index].dailyBudget = budgets[cached.days[index].date]
+      }
+      planTrend = cached
+    } else {
+      planTrend = nil
+    }
+    planHourlyUsage = planService.cachedHourlyUsage(hourCount: planHourlyHours, now: now)
   }
 
   /// 是否在弹窗展示个人额度、用量趋势和重置卡。未保存时默认开启，修改后只重绘界面。
@@ -492,7 +510,11 @@ final class CodexQuotaStore {
       let result = service.fetch(hourCount: hourCount, dayCount: dayCount)
       DispatchQueue.main.async {
         guard let self, !self.isShuttingDown else { return }
-        (self.planBalance, self.planTrend, self.planHourlyUsage, self.planError) = result
+        if self.planHourlyHours != hourCount || self.planDailyDays != dayCount {
+          self.planRefreshPending = true
+        } else {
+          (self.planBalance, self.planTrend, self.planHourlyUsage, self.planError) = result
+        }
         self.planLoading = false
         self.onChange?()
         if self.planRefreshPending {

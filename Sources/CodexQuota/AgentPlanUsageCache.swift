@@ -33,6 +33,8 @@ final class AgentPlanUsageCache {
   private var snapshot = Snapshot()
   /// 本次运行是否修改过缓存，避免无变化时重复写文件。
   private var changed = false
+  /// 保护主线程范围切换读取与后台刷新写入之间的缓存访问。
+  private let lock = NSLock()
   /// 本地缓存 JSON 文件路径。
   private let fileURL: URL
 
@@ -61,7 +63,9 @@ final class AgentPlanUsageCache {
   ///   - seat: 席位摘要。
   ///   - date: 北京时间当天零点。
   func daily(seat: String, date: Date) -> AgentPlanCachedUsage? {
-    snapshot.seats[seat]?.daily[Self.key(for: date)]
+    lock.lock()
+    defer { lock.unlock() }
+    return snapshot.seats[seat]?.daily[Self.key(for: date)]
   }
 
   /// 读取某个北京时间整点的缓存值。
@@ -69,7 +73,9 @@ final class AgentPlanUsageCache {
   ///   - seat: 席位摘要。
   ///   - hour: 北京时间整点起点。
   func hourly(seat: String, hour: Date) -> AgentPlanCachedUsage? {
-    snapshot.seats[seat]?.hourly[Self.key(for: hour)]
+    lock.lock()
+    defer { lock.unlock() }
+    return snapshot.seats[seat]?.hourly[Self.key(for: hour)]
   }
 
   /// 用一次已校验的查询结果整体替换指定日期范围内的日缓存，缺失桶会从缓存中删除。
@@ -81,6 +87,8 @@ final class AgentPlanUsageCache {
   func replaceDaily(
     seat: String, start: Date, endExclusive: Date, values: [Date: AgentPlanCachedUsage]
   ) {
+    lock.lock()
+    defer { lock.unlock() }
     var seatUsage = snapshot.seats[seat] ?? SeatUsage()
     let previous = seatUsage.daily
     replace(&seatUsage.daily, start: start, endExclusive: endExclusive, values: values)
@@ -99,6 +107,8 @@ final class AgentPlanUsageCache {
   func replaceHourly(
     seat: String, start: Date, endExclusive: Date, values: [Date: AgentPlanCachedUsage]
   ) {
+    lock.lock()
+    defer { lock.unlock() }
     var seatUsage = snapshot.seats[seat] ?? SeatUsage()
     let previous = seatUsage.hourly
     replace(&seatUsage.hourly, start: start, endExclusive: endExclusive, values: values)
@@ -110,6 +120,8 @@ final class AgentPlanUsageCache {
 
   /// 仅在缓存发生变化时裁剪旧数据并原子写入 JSON 文件；写入失败不影响本次查询结果。
   func saveIfChanged(now: Date = Date()) {
+    lock.lock()
+    defer { lock.unlock() }
     guard changed else { return }
     changed = false
     prune(now: now)

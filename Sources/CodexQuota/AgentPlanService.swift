@@ -134,8 +134,23 @@ struct AgentPlanHourlyUsage {
 
 /// 在独立的后台串行队列中调用 Ark Connector 配套员工版命令，复用它的登录状态。
 final class AgentPlanService {
-  /// 临时网络错误时保留同一席位的最近结果，避免和下一个员工混用。
-  private var lastSeat: String?
+  /// 保护主线程缓存快照读取与后台查询的席位 ID 访问。
+  private let seatLock = NSLock()
+  /// 最近一次确认的员工席位 ID。
+  private var storedSeat: String?
+  /// 线程安全地读写当前已确认的员工席位 ID。
+  private var activeSeat: String? {
+    get {
+      seatLock.lock()
+      defer { seatLock.unlock() }
+      return storedSeat
+    }
+    set {
+      seatLock.lock()
+      storedSeat = newValue
+      seatLock.unlock()
+    }
+  }
   /// 最近一次验证过的基础额度。
   private var balance: AgentPlanBalance?
   /// 最近一次验证过的日用量。
@@ -163,8 +178,8 @@ final class AgentPlanService {
         hourlyUsage = nil
         throw CodexQuotaError.transport("未找到员工席位，请检查 Ark Connector 登录")
       }
-      if id != lastSeat {
-        lastSeat = id
+      if id != activeSeat {
+        activeSeat = id
         balance = nil
         trend = nil
         hourlyUsage = nil
@@ -213,6 +228,54 @@ final class AgentPlanService {
     } catch {
       return (balance, trend, hourlyUsage, error.localizedDescription)
     }
+  }
+
+  /// 直接从本地缓存构造指定天数的趋势快照，用于范围切换时立即展示历史数据，不发起网络请求。
+  /// - Parameters:
+  ///   - dayCount: 需要展示的自然日数。
+  ///   - now: 当前时刻，用于计算北京时间窗口。
+  /// - Returns: 缓存中存在窗口内数据时返回趋势快照，否则返回空。
+  func cachedTrend(dayCount: Int, now: Date = Date()) -> AgentPlanTrend? {
+    guard let seat = activeSeat else { return nil }
+    let seatKey = AgentPlanUsageCache.seatHash(seat)
+    let calendar = AgentPlanTrend.calendar
+    let today = calendar.startOfDay(for: now)
+    let count = max(1, dayCount)
+    let dates = (-(count - 1)...0).compactMap {
+      calendar.date(byAdding: .day, value: $0, to: today)
+    }
+    guard dates.contains(where: { usageCache.daily(seat: seatKey, date: $0) != nil }) else {
+      return nil
+    }
+    let days = dates.map { date -> UsageColumn in
+      guard let usage = usageCache.daily(seat: seatKey, date: date) else {
+        return UsageColumn(date: date, amount: nil, baseAmount: nil)
+      }
+      return UsageColumn(
+        date: date, amount: usage.amount, booster: usage.booster, baseAmount: usage.baseAmount)
+    }
+    let historyKnown = dates.filter { $0 < today }.allSatisfy {
+      usageCache.daily(seat: seatKey, date: $0) != nil
+    }
+    return AgentPlanTrend(days: days, partial: true, amountsReconcile: historyKnown)
+  }
+
+  /// 直接从本地缓存构造指定小时窗口的快照，用于范围切换时立即展示，不发起网络请求。
+  /// - Parameters:
+  ///   - hourCount: 需要展示的整点数。
+  ///   - now: 当前时刻，用于计算北京时间窗口。
+  /// - Returns: 缓存中存在窗口内小时数据时返回小时用量，否则返回空。
+  func cachedHourlyUsage(hourCount: Int, now: Date = Date()) -> AgentPlanHourlyUsage? {
+    guard let seat = activeSeat else { return nil }
+    let seatKey = AgentPlanUsageCache.seatHash(seat)
+    let hours = AgentPlanHourlyUsage.hourStarts(at: now, hourCount: hourCount)
+    let visible = hours.compactMap { hour -> UsageColumn? in
+      guard let usage = usageCache.hourly(seat: seatKey, hour: hour) else { return nil }
+      return UsageColumn(date: hour, amount: usage.amount, booster: usage.booster)
+    }
+    guard !visible.isEmpty else { return nil }
+    return AgentPlanHourlyUsage(
+      values: Dictionary(uniqueKeysWithValues: visible.map { ($0.date, $0) }))
   }
 
   /// 校验服务返回的美元字符串或时间戳 value，拒绝空值及非有限数字。
